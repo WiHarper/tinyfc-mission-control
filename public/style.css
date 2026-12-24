@@ -124,7 +124,11 @@ button.more:hover:not(:disabled) { background: none; border-color: transparent; 
 #controls { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 8px calc(14px + env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left)); background: var(--card); border-top: 1px solid var(--line); flex: none; }
 #controls .group { display: flex; gap: 6px; align-items: center; }
 #controls .sep { width: 1px; height: 22px; background: var(--line); flex: none; }
-.spacer { flex: 1; }
+/* the rest of the actions: part of the bar on a computer (theme and Disconnect pushed right) */
+#more { display: contents; }
+#theme { margin-left: auto; }
+#theme span { display: none; }
+#moreBtn { display: none; }
 .ico { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 28px; padding: 0; }
 .ico svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
@@ -156,8 +160,21 @@ button.more:hover:not(:disabled) { background: none; border-color: transparent; 
   #att { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; text-align: left; width: 100%; }
   #viewBar { margin: 0 0 0 auto; }
   #uid { word-break: break-all; }
-  #controls { overflow-x: auto; scrollbar-width: none; }
-  #controls::-webkit-scrollbar { display: none; }
+  /* the bar: the main action and More; the rest in a sheet that opens above the bar */
+  #controls .sep { display: none; }
+  #controls .group { flex: 1; }
+  #controls .group button { flex: 1; padding: 10px; font-size: 15px; }
+  #moreBtn { display: block; padding: 10px 18px; font-size: 15px; }
+  #more { display: none; }
+  #controls.open #more { display: flex; flex-direction: column; gap: 2px; position: fixed; z-index: 20;
+    left: calc(10px + env(safe-area-inset-left)); right: calc(10px + env(safe-area-inset-right)); bottom: calc(66px + env(safe-area-inset-bottom));
+    padding: 6px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); }
+  #more button { width: 100%; height: auto; justify-content: flex-start; text-align: left; padding: 13px 14px; font-size: 15px;
+    margin: 0; background: transparent; border-color: transparent; color: var(--text); }
+  #more button.danger { color: var(--bad); }
+  #more button:disabled { opacity: 0.35; }
+  #theme { gap: 10px; } #theme span { display: inline; }
+  #controls.open #moreBtn { border-color: var(--accent); color: var(--strong); }
   .panel { left: 10px; right: 10px; width: auto; bottom: calc(60px + env(safe-area-inset-bottom)); }
 }
 

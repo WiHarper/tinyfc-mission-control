@@ -69,20 +69,20 @@
       <button id="export" class="primary" hidden>Export</button>
     </div>
     <div class="sep"></div>
-    <div class="group">
+    <!-- the rest: in the bar on a computer, in the More sheet on a phone (same buttons) -->
+    <div id="more">
       <button id="record" title="Bench mode, blank flash: a 120 s full-rate recording">Record 120 s</button>
       <button id="axesBtn" title="Stand the rocket nose-up and still first">Axis setup</button>
       <button id="zero" title="Altitude reads 0 from here">Zero altitude</button>
       <button id="rename">Rename</button>
       <button id="erase" class="danger">Erase</button>
-    </div>
-    <div class="spacer"></div>
-    <div class="group">
       <button class="quiet ico" id="theme" title="Light or dark">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg>
+        <span>Light / dark</span>
       </button>
       <button class="quiet" id="disconnect" hidden>Disconnect</button>
     </div>
+    <button id="moreBtn" aria-expanded="false" aria-controls="more">More</button>
   </div>
 </div>
 

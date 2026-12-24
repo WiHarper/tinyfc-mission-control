@@ -781,6 +781,12 @@ $("confirmGo").onclick = () => {
   const uid = S.confirm.uid; S.confirm = null;
   queue("erase", () => doErase(uid));
 };
+// phone: the More sheet. It closes after any action in it, on a tap outside, or with Escape
+function setMore(open) { $("controls").classList.toggle("open", open); $("moreBtn").setAttribute("aria-expanded", open); }
+$("moreBtn").onclick = e => { e.stopPropagation(); setMore(!$("controls").classList.contains("open")); };
+$("more").addEventListener("click", e => { if (e.target.closest("button")) setMore(false); });
+document.addEventListener("click", e => { if (!e.target.closest("#more")) setMore(false); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") setMore(false); });
 $("logMore").onclick = () => {
   const all = $("log").classList.toggle("all");
   $("logMore").textContent = all ? "Show fewer" : "Show all " + $("log").childNodes.length;
