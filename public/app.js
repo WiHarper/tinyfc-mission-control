@@ -447,7 +447,7 @@ async function mainLoop() {
         S.queued = null;
         let lock = null;                // keep a phone's screen on during a job (a sleeping page stalls USB)
         try { lock = navigator.wakeLock ? await navigator.wakeLock.request("screen") : null; } catch (_) {}
-        try { await fn(); }
+        try { await fn(); buzz(20); }
         catch (e) { say(name + " failed: " + e.message, "bad"); if (name === "export") say("press Export again: it resumes where it stopped", "warn"); }
         if (lock) lock.release().catch(() => {});
         S.busy = null; S.progress = ""; S.lastFlashState = null;
@@ -543,6 +543,9 @@ function say(msg, cls) {
   d.append(tm, m); if (cls) d.className = cls;
   $("log").prepend(d);
   $("logBox").hidden = false;
+  if ($("logEmpty")) $("logEmpty").hidden = true;
+  if ((cls === "warn" || cls === "bad") && $("app").dataset.tab !== "log") $("badgeLog").hidden = false;
+  if (cls === "bad") buzz([30, 60, 30]);
   while ($("log").childNodes.length > 80) $("log").lastChild.remove();
   const n = $("log").childNodes.length;               // the newest six show; the rest behind "Show all"
   $("logMore").hidden = n <= 6;
@@ -632,7 +635,7 @@ function hero(st) {
 function mountingRow(ax) {
   const src = mountSource();
   const where = src === "board" ? "saved on the board" : src === "browser" ? "saved in this browser" :
-    "not set: assuming the sled. Stand it nose-up and press Axis setup";
+    "assuming the sled until Axis setup";
   return "<div class='row' title='rocket x, y, z = chip " + ax.join(", ") + "'><span>Mounting</span><span>" +
     (src === "default" ? "<span class='warn'>Not set</span>" : noseWords(ax[2])) +
     "<small>" + (src === "default" ? where : "nose = chip " + minus(ax[2]) + " · " + where) + "</small></span></div>";
@@ -699,14 +702,25 @@ function render() {
 
   // side: the status block, the recording on the flash, the board
   const hb = hero(st);
+  if ($("heroText").textContent !== hb.title) {             // a new state: fade it in
+    $("hero").classList.remove("changed"); void $("hero").offsetWidth; $("hero").classList.add("changed");
+  }
   $("hero").dataset.tone = hb.tone;
   $("heroText").textContent = hb.title;
+  setRing($("heroDot"), hb.pct);
+  // phone, Live tab: the same thing as a small pill over the 3D view while a job or a recording runs
+  const pill = (hb.tone === "busy" || hb.tone === "rec") && !!S.link;
+  $("pill").hidden = !pill;
+  if (pill) { setRing($("pill").firstChild, hb.pct === undefined ? 100 : hb.pct); $("pillText").textContent = hb.title + (hb.sub ? " \u00B7 " + hb.sub : ""); }
+  $("badgeRec").hidden = hb.subTone !== "warn";
   $("heroSub").textContent = hb.sub || "";
   $("heroSub").className = hb.subTone || "";
   $("heroBar").hidden = hb.pct === undefined;
   if (hb.pct !== undefined) $("heroBar").firstChild.style.width = hb.pct + "%";
   $("status").innerHTML = st ? boardSection(st) : "";
   $("boardBox").hidden = !st;
+  $("boardEmpty").hidden = !!st;
+  $("logEmpty").hidden = !$("logBox").hidden;
   const f = st && S.flash && ![RECORDING, FINISHING].includes(st.state) ? recordingSection(st) : "";
   $("flash").innerHTML = f;
   $("flashBox").hidden = !f;
@@ -742,7 +756,7 @@ $("connect").onclick = async () => {
   catch (e) { if (e.name !== "NotFoundError") say(e.message, "bad"); }
 };
 $("disconnect").onclick = () => { if (S.link) { S.wantDisconnect = true; jobs = []; S.confirm = null; render(); } };
-function queue(name, fn) { if (S.queued || S.busy) return; S.queued = name; jobs.push([name, fn]); render(); }
+function queue(name, fn) { if (S.queued || S.busy) return; S.queued = name; jobs.push([name, fn]); buzz(10); render(); }
 $("export").onclick = () => queue("export", doExport);
 $("record").onclick = () => queue("record", doTrigger);
 $("axesBtn").onclick = () => { const uid = S.uid; queue("axis setup", () => doAxes(uid)); };
@@ -782,6 +796,30 @@ $("confirmGo").onclick = () => {
   const uid = S.confirm.uid; S.confirm = null;
   queue("erase", () => doErase(uid));
 };
+// ---- app feel
+// a short vibration (Android; elsewhere nothing happens)
+function buzz(p) { try { if (navigator.vibrate) navigator.vibrate(p); } catch (_) {} }
+// a progress ring in place of a dot (pct undefined: back to the dot)
+function setRing(el, pct) {
+  if (pct === undefined) { if (el.classList.contains("ring") && el.id === "heroDot") { el.classList.remove("ring"); el.innerHTML = ""; } return; }
+  if (!el.querySelector("svg")) el.innerHTML = "<svg viewBox='0 0 20 20'><circle class='track' cx='10' cy='10' r='8'/><circle class='done' cx='10' cy='10' r='8'/></svg>";
+  el.classList.add("ring");
+  const c = 2 * Math.PI * 8, done = el.querySelector(".done");
+  done.style.strokeDasharray = c; done.style.strokeDashoffset = c * (1 - Math.max(0, Math.min(100, pct)) / 100);
+}
+// phone tabs
+function setTab(t) {
+  $("app").dataset.tab = t;
+  for (const b of document.querySelectorAll("#tabs button")) b.classList.toggle("on", b.dataset.tab === t);
+  if (t === "log") $("badgeLog").hidden = true;
+  $("side").scrollTop = 0;
+  setMore(false);
+}
+for (const b of document.querySelectorAll("#tabs button")) b.onclick = () => { if ($("app").dataset.tab !== b.dataset.tab) { buzz(6); setTab(b.dataset.tab); } };
+// Rename and Erase panels open from the Recording/Board context: nothing to switch. A long press on the 3D view
+// shouldn't bring up the browser's menu.
+$("c3d").addEventListener("contextmenu", e => e.preventDefault());
+
 // phone: the More sheet. It closes after any action in it, on a tap outside, or with Escape
 function setMore(open) { $("controls").classList.toggle("open", open); $("moreBtn").setAttribute("aria-expanded", open); }
 $("moreBtn").onclick = e => { e.stopPropagation(); setMore(!$("controls").classList.contains("open")); };

@@ -178,3 +178,72 @@ button.more:hover:not(:disabled) { background: none; border-color: transparent; 
   .panel { left: 10px; right: 10px; width: auto; bottom: calc(60px + env(safe-area-inset-bottom)); }
 }
 
+
+/* ---- app feel: touch, motion, and (phone) tabs ---- */
+
+/* touch: no grey flash on tap, no accidental text selection in the controls (the log and summaries stay
+   selectable), no double-tap zoom, and a visible press */
+html { -webkit-tap-highlight-color: transparent; }
+#app, .panel { -webkit-user-select: none; user-select: none; }
+#log, pre, input { -webkit-user-select: text; user-select: text; }
+button { touch-action: manipulation; transition: transform 0.08s ease, background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease; }
+button:active:not(:disabled) { transform: scale(0.96); }
+input[type=text] { font-size: 16px; }          /* 16 px: phones don't zoom into the field */
+
+/* motion: sheets and panels rise into place; the status block fades between states */
+@keyframes rise { from { transform: translateY(14px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+.panel:not([hidden]), #controls.open #more { animation: rise 0.18s cubic-bezier(0.2, 0.8, 0.2, 1); }
+#hero.changed #heroTitle, #hero.changed #heroSub { animation: fade 0.25s ease; }
+#heroBar i { transition: width 0.4s linear, background-color 0.3s ease; }
+
+/* the status dot becomes a progress ring while something runs */
+#heroDot { display: inline-flex; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
+#heroDot.ring, .ring { width: 18px; height: 18px; background: none !important; border-radius: 0; animation: none; }
+.ring svg { width: 18px; height: 18px; transform: rotate(-90deg); }
+.ring circle { fill: none; stroke-width: 3; }
+.ring .track { stroke: var(--raised2); }
+.ring .done { stroke: var(--accent); stroke-linecap: round; transition: stroke-dashoffset 0.4s linear; }
+#hero[data-tone=rec] .ring .done { stroke: #e53935; }
+#pill { display: inline-flex; align-items: center; gap: 8px; margin-top: 8px; padding: 4px 10px 4px 6px; border-radius: 14px;
+  background: var(--ov-btn); border: 1px solid var(--ov-line); font-size: 12px; color: var(--ov-text); font-variant-numeric: tabular-nums; animation: fade 0.2s ease; }
+#pill .ring, #pill .ring svg { width: 16px; height: 16px; }
+.empty { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+
+#tabs { display: none; }
+
+@media (max-width: 820px) {
+  /* tabs: Live is the 3D view on its own; the others are the side panel's sections, one group at a time */
+  #tabs { display: flex; flex: none; background: var(--card); border-top: 1px solid var(--line);
+    padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  #tabs button { position: relative; flex: 1; display: flex; flex-direction: column; align-items: center; gap: 3px;
+    padding: 8px 0 7px; min-height: 54px; border: 0; border-radius: 0; background: none; color: var(--muted); font-size: 11px; }
+  #tabs button svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  #tabs button.on { color: var(--accent-text); }
+  #tabs button:hover:not(:disabled) { border: 0; color: var(--strong); }
+  #tabs button.on:hover { color: var(--accent-text); }
+  #tabs .badge { position: absolute; top: 7px; left: calc(50% + 8px); width: 8px; height: 8px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 0 2px var(--card); }
+  #controls { padding-bottom: 8px; }           /* the tab bar under it takes the gesture-bar inset */
+
+  #app[data-tab=live] #side { display: none; }
+  #app:not([data-tab=live]) #stage { display: none; }
+  #app:not([data-tab=live]) #main > * { animation: fade 0.18s ease; }
+  #stage { flex: 1; height: auto; min-height: 0; }
+  #side { border-top: 0; padding-top: env(safe-area-inset-top); }
+  #side > * { display: none; }
+  #app[data-tab=rec] #side > .t-rec, #app[data-tab=board] #side > .t-board, #app[data-tab=log] #side > .t-log { display: block; }
+  #side .empty { padding: 40px 8px; text-align: center; color: var(--muted); line-height: 1.5; }
+  #app[data-tab=board] #boardBox h2, #app[data-tab=log] #logBox h2 { margin-top: 18px; }
+  #log div:nth-child(n+7) { display: flex; }   /* the Log tab has room for all of it */
+  #logMore { display: none !important; }
+
+  /* 44 px touch targets */
+  #controls .group button, #moreBtn { min-height: 44px; }
+  #more button { min-height: 48px; }
+  .panel button { min-height: 44px; padding-left: 16px; padding-right: 16px; }
+  #viewBar button { min-height: 36px; }
+}

@@ -179,6 +179,7 @@
 
     frame() {
       requestAnimationFrame(this.frame);
+      if (!this.canvas.clientWidth) return;               // hidden (another tab on a phone): don't draw
       if (this.canvas.width !== Math.round(this.canvas.clientWidth * this.renderer.getPixelRatio())) this.resize();
       // the readings arrive ~20 times a second: ease toward the latest so the motion looks continuous
       if (this.haveAttitude) this.body.quaternion.slerp(this.target, 0.35);

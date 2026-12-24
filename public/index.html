@@ -19,7 +19,7 @@
 <script src="theme.js"></script>
 </head>
 <body>
-<div id="app">
+<div id="app" data-tab="live">
   <div id="main">
     <section id="stage">
       <canvas id="c3d"></canvas>
@@ -28,6 +28,7 @@
         <div id="who">
           <div id="name">TinyFC Mission Control</div>
           <div id="sub"><span id="state" hidden></span><span id="uid">Connect an ST-Link with a TinyFC on it</span></div>
+          <div id="pill" hidden><span class="ring"></span><span id="pillText"></span></div>
         </div>
         <div id="att">
           <div><span class="lab">Tilt </span><span class="big" id="tilt">–</span></div>
@@ -50,16 +51,18 @@
     </section>
 
     <aside id="side">
-      <div id="hero">
-        <div id="heroTitle"><i id="heroDot"></i><span id="heroText">Not connected</span></div>
+      <div id="hero" class="t-rec">
+        <div id="heroTitle"><span id="heroDot"></span><span id="heroText">Not connected</span></div>
         <div id="heroSub">Plug the ST-Link into this computer or phone (USB OTG), wire it to the board's SWD pads, and press Connect.</div>
         <div id="heroBar" hidden><i></i></div>
       </div>
-      <div id="err"></div>
-      <section id="flashBox" hidden><h2>Recording</h2><div id="flash"></div></section>
-      <section id="boardBox" hidden><h2>Board</h2><div id="status"></div></section>
-      <section id="sumBox" hidden><h2>Exported</h2><div id="summaries"></div></section>
-      <section id="logBox" hidden><h2>Activity</h2><div id="log"></div><button class="quiet more" id="logMore" hidden></button></section>
+      <div id="err" class="t-rec"></div>
+      <section id="flashBox" class="t-rec" hidden><h2>Recording</h2><div id="flash"></div></section>
+      <section id="boardBox" class="t-board" hidden><h2>Board</h2><div id="status"></div></section>
+      <div class="empty t-board" id="boardEmpty">Connect to a board to see its health, mounting and firmware.</div>
+      <section id="sumBox" class="t-rec" hidden><h2>Exported</h2><div id="summaries"></div></section>
+      <section id="logBox" class="t-log" hidden><h2>Activity</h2><div id="log"></div><button class="quiet more" id="logMore" hidden></button></section>
+      <div class="empty t-log" id="logEmpty">Nothing yet.</div>
     </aside>
   </div>
 
@@ -84,6 +87,14 @@
     </div>
     <button id="moreBtn" aria-expanded="false" aria-controls="more">More</button>
   </div>
+
+  <!-- phone only: one screen per tab -->
+  <nav id="tabs" aria-label="Sections">
+    <button data-tab="live" class="on"><svg viewBox="0 0 24 24"><path d="M12 2.5c2.6 2.2 3.8 5.3 3.8 9.2v5.8H8.2v-5.8c0-3.9 1.2-7 3.8-9.2z"/><path d="M8.2 13.5 5 16.8v3.2l3.2-2.5M15.8 13.5l3.2 3.3v3.2l-3.2-2.5M10.5 17.5v3h3v-3"/></svg><span>Live</span></button>
+    <button data-tab="rec"><svg viewBox="0 0 24 24"><path d="M3 12h3l2.5-6 4 12 3-9 2 3H21"/></svg><span>Recording</span><i class="badge" id="badgeRec" hidden></i></button>
+    <button data-tab="board"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/><path d="M9 3v3M12 3v3M15 3v3M9 18v3M12 18v3M15 18v3M3 9h3M3 12h3M3 15h3M18 9h3M18 12h3M18 15h3"/></svg><span>Board</span></button>
+    <button data-tab="log"><svg viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg><span>Log</span><i class="badge" id="badgeLog" hidden></i></button>
+  </nav>
 </div>
 
 <div class="panel" id="confirm" hidden>
