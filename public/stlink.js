@@ -3,6 +3,11 @@
 "use strict";
 (function (root) {
   const OK = 0x80;
+  // SWD WAIT (AP or DP): the target's bus is busy, try again. The board's own flash erase (saving its name or
+  // mounting, ~22 ms) stalls the core and holds the bus, so a read then gets WAIT for a moment. WAIT_TRIES x a few ms
+  // covers that with room to spare; any other status still fails at once.
+  const WAITS = [0x10, 0x14], WAIT_TRIES = 60, WAIT_MS = 5;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
   const PROBES = {           // product ID -> name, command endpoints, V3 or not
     0x3748: { name: "ST-Link V2",   out: 2, in: 1, v3: false },
     0x374B: { name: "ST-Link V2-1", out: 1, in: 1, v3: false },
@@ -84,12 +89,14 @@
       return u32(ids, 4);
     }
 
-    async _status(what, addr) {
+    // true: done. false: the target said WAIT, so try the same transfer again. Throws on anything else.
+    async _status(what, addr, tries) {
       const st = await this._xfer([0xF2, 0x3B], 2);                   // GETLASTRWSTATUS
-      if (st[0] !== OK) {
-        this.swd = false;
-        throw new Error("SWD " + what + " at " + hex8(addr) + " failed (status 0x" + st[0].toString(16) + ")");
-      }
+      if (st[0] === OK) return true;
+      if (WAITS.includes(st[0]) && tries < WAIT_TRIES) { this.waits = (this.waits || 0) + 1; await sleep(WAIT_MS); return false; }
+      this.swd = false;
+      throw new Error("SWD " + what + " at " + hex8(addr) + " failed (status 0x" + st[0].toString(16) +
+        (WAITS.includes(st[0]) ? ": the board stayed busy" : "") + ")");
     }
 
     // read len bytes (len and addr multiples of 4) in pieces that never cross a 1 KB boundary
@@ -99,11 +106,14 @@
       let done = 0;
       while (done < len) {
         const a = addr + done, n = Math.min(len - done, 1024 - (a & 1023));
-        await this._xfer([0xF2, 0x07, ...le32(a), n & 255, n >> 8], 0); // READMEM_32BIT
-        const r = await this.dev.transferIn(this.probe.in, n);
-        if (r.status !== "ok") throw new Error("USB read failed (" + r.status + ")");
-        out.set(new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength), done);
-        await this._status("read", a);
+        for (let tries = 0; ; tries++) {
+          await this._xfer([0xF2, 0x07, ...le32(a), n & 255, n >> 8], 0); // READMEM_32BIT
+          const r = await this.dev.transferIn(this.probe.in, n);
+          if (r.status !== "ok") throw new Error("USB read failed (" + r.status + ")");
+          if (!(await this._status("read", a, tries))) continue;      // WAIT: these bytes aren't valid; read again
+          out.set(new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength), done);
+          break;
+        }
         done += n;
       }
       return out;
@@ -111,8 +121,10 @@
 
     async write32(addr, value) {
       if (!this.swd) throw new Error("not connected");
-      await this._xfer([0xF2, 0x08, ...le32(addr), 4, 0], 0, new Uint8Array(le32(value >>> 0)));  // WRITEMEM_32BIT
-      await this._status("write", addr);
+      for (let tries = 0; ; tries++) {
+        await this._xfer([0xF2, 0x08, ...le32(addr), 4, 0], 0, new Uint8Array(le32(value >>> 0)));  // WRITEMEM_32BIT
+        if (await this._status("write", addr, tries)) break;
+      }
     }
 
     async close() {
