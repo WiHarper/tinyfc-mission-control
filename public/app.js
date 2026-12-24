@@ -541,13 +541,13 @@ function renderLive() {
   }
 }
 
-// what the board is doing, in a sentence
+// what the board is doing, in a sentence. Connected to Mission Control it's on USB power, so in BENCH, which needs
+// no explaining; the rest only show up in unusual cases.
 const STATE_SAYS = {
   [BOOT]: "Starting up: checking the flash.",
   [ARMED]: "On battery and armed. Recording starts at 2 g for 0.1 s, or a 10 m climb.",
   [RECORDING]: "Recording.", [FINISHING]: "Writing the last pages.",
   [FULL]: "Holding a recording, so it won't record again. Export it, then erase on USB power.",
-  [BENCH]: "On USB power, so launch detection is off. Record runs a 120 s test.",
   [FAULT]: "Stopped by a fault.",
 };
 const SOURCES = { 1: "launch (acceleration)", 2: "launch (barometer climb)", 3: "bench test" };
@@ -555,9 +555,8 @@ const mv = n => (n / 1000).toFixed(2) + " V";
 const minus = s => s.replace("-", "\u2212");
 
 function boardSection(st) {
-  let h = "<div class='says'>" + (STATE_SAYS[st.state] || "") + "</div>";
+  let h = STATE_SAYS[st.state] ? "<div class='says'>" + STATE_SAYS[st.state] + "</div>" : "";
   if (st.fault) h += row("Fault", FAULTS[st.fault] || "code " + st.fault, "bad");
-  h += row("Power", st.batt_mv_boot >= 4600 ? "USB" : "Battery, " + mv(st.batt_mv_boot) + " at start");
   // anything wrong goes in one place; "OK" when there's nothing
   const issues = [];
   if (S.flash) {
@@ -585,8 +584,8 @@ function recordingSection(st) {
       return row("Slot " + (k + 1), u ? (done ? "saved, exported" : "saved, not exported") : "empty", u ? (done ? "ok" : "warn") : "muted"); }).join("");
   }
   const r = fl.rec;
-  if (!fl.slots[0]) return "<div class='says'>Empty. " + (st.state === BENCH ? "Ready for a bench test. To arm it, power it up from the battery alone." : "") + "</div>" + fill(0, total);
-  if (!r || r.unreadable) return "<div class='says warn'>Something is on the flash, but it doesn't start like a TinyFC recording.</div>";
+  if (!fl.slots[0]) return row("Flash", "empty", "muted");
+  if (!r || r.unreadable) return row("Flash", "not a TinyFC recording", "warn");
   const done = S.exported.has(S.uid + "/0");
   let h = row("Flight", "#" + r.flight);
   h += row("Started by", (SOURCES[r.source] || "source " + r.source) + (r.resumed ? ", resumed after a reset" : ""), r.resumed ? "warn" : "");
