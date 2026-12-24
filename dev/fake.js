@@ -1,0 +1,92 @@
+// A simulated TinyFC behind a fake ST-Link, for testing app.js without hardware. Same memory layout and mailbox
+// behaviour as the firmware (logger.h, mailbox.c). Every 7th READ reply gets a flipped byte (must be retried).
+"use strict";
+(function () {
+  const Real = window.StLink;
+  const RAM = new Uint8Array(24 * 1024), FLASH = new Uint8Array(0x400000).fill(0xFF);
+  const LOG = 0x20000100, MB = 0x20000400, UIDB = new Uint8Array(12);
+  const dvR = new DataView(RAM.buffer);
+  [0x007D0040, 0x53465006, 0x20353446].forEach((w, i) => new DataView(UIDB.buffer).setUint32(4 * i, w, true));
+  const F = ["magic", "state", "fault", "slot", "flight", "batt_mv_boot", "vdda_mv_boot", "nonblank0", "nonblank1",
+    "trig_source", "pages_written", "imu_samples", "baro_samples", "dropped_pages", "max_queue", "flash_errors",
+    "imu_overruns", "max_amag_mg", "recordings", "loop_max_us", "acc_x", "acc_y", "acc_z", "gyro_x", "gyro_y", "gyro_z",
+    "p_raw", "t_raw", "batt_mv_now", "live_count", "fw_version", "fw_crc", "fw_size", "uid0", "uid1", "uid2",
+    "num_slots", "slot_size", "false_starts", "stop_reason", "reset_flags", "spi_timeouts", "adc_timeouts",
+    "name0", "name1", "name2", "name3"];
+  const setLog = (f, v) => dvR.setInt32(LOG - 0x20000000 + 4 * F.indexOf(f), v, true);
+  setLog("magic", 0x10C6E401); setLog("state", 5); setLog("batt_mv_boot", 4950); setLog("recordings", 0);
+  setLog("fw_version", 4); setLog("num_slots", 1); setLog("slot_size", 0x3FF000); setLog("stop_reason", 1);
+  setLog("acc_x", -985); setLog("acc_y", -60); setLog("acc_z", 12); setLog("p_raw", 98000 * 64); setLog("t_raw", 24.5 * 65536);
+  setLog("gyro_x", 120); setLog("gyro_y", -40); setLog("gyro_z", 15); setLog("fw_crc", 0x1234ABCD | 0); setLog("fw_size", 8568);
+  dvR.setUint32(MB - 0x20000000, 0x584F424D, true);
+  window.FAKE = { RAM, FLASH, reads: 0, corrupt: 0, requests: 0, erased: false };
+  window.FAKE_LOAD = fetch("/dev/sample.bin").then(r => r.ok ? r.arrayBuffer() : null).then(b => { if (b) FLASH.set(new Uint8Array(b), 0); });
+
+  const mb = off => dvR.getUint32(MB - 0x20000000 + off, true);
+  const setMb = (off, v) => dvR.setUint32(MB - 0x20000000 + off, v >>> 0, true);
+  const crcT = new Uint32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+  const crc32 = b => { let c = 0xFFFFFFFF; for (const x of b) c = crcT[(c ^ x) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+
+  function serve() {                    // the firmware's mailbox handler, run when a new sequence number appears
+    const cmd = mb(8), a0 = mb(12), a1 = mb(16), key = mb(20), seq = mb(4);
+    FAKE.requests++;
+    let status = 0;
+    setMb(32, a0); setMb(36, a1);
+    if (cmd === 1) { setMb(44, 0xC84016); setMb(52, 0); }
+    else if (cmd === 2) {
+      const d = FLASH.slice(a0, a0 + a1);
+      setMb(40, crc32(d));
+      if (++FAKE.reads % 7 === 0) { d[100] ^= 0x40; FAKE.corrupt++; }   // garbled in transit
+      RAM.set(d, MB - 0x20000000 + 64);
+    } else if (cmd === 3) { let n = 0; for (let i = a0; i < a0 + a1; i++) if (FLASH[i] !== 0xFF) n++; setMb(44, n); }
+    else if (cmd === 4) {
+      if (key !== 0xE7A5E000) status = 3;
+      else { FLASH.fill(0xFF); FAKE.erased = true; setMb(56, 4950); setMb(60, 21000); }
+    } else if (cmd === 5) { if (FLASH.subarray(0, 4096).every(x => x === 0xFF)) FAKE.triggered = true; else status = 8; }
+    else if (cmd === 6) {
+      if (key !== 0x4E414D45) status = 3;
+      else { const n = RAM.slice(MB - 0x20000000 + 64, MB - 0x20000000 + 80); for (let i = 0; i < 4; i++) setLog("name" + i, new DataView(n.buffer).getInt32(4 * i, true)); }
+    } else status = 1;
+    setMb(28, status); setMb(24, seq);
+  }
+
+  class Fake {
+    constructor(dev) { this.dev = dev; this.name = "fake ST-Link"; this.version = "fake ST-Link V2-1 J40"; this.swd = false; }
+    async open() {}
+    async targetVolts() { return 3.29; }
+    async connect() { this.swd = true; return 0x0BC11477; }
+    async read(addr, len) {
+      await new Promise(r => setTimeout(r, 1));
+      if (!this.swd) throw new Error("not connected");
+      if (addr >= 0x1FFF7550 && addr < 0x1FFF7560) return UIDB.slice(addr - 0x1FFF7550, addr - 0x1FFF7550 + len);
+      if (addr >= 0x20000000) {
+        // live counter changes every read, like the real board
+        setLog("live_count", (performance.now() | 0)); setLog("batt_mv_now", 4950 + (Math.random() * 10 | 0));
+        setLog("p_raw", (98000 + Math.random() * 2) * 64 | 0);
+        // the rocket rocks 25 deg about chip y at 0.15 Hz and spins slowly about its long axis (chip x):
+        // the true attitude is q0 * Rx(spin) * Ry(rock); acc = world up in chip axes, gyro = body rates
+        const t = performance.now() / 1000, w = 2 * Math.PI * 0.15, A = 25 * Math.PI / 180;
+        const th = A * Math.sin(w * t), thd = A * w * Math.cos(w * t), sp = 0.3 * t;
+        const qm = (a, b) => [a[0]*b[0]-a[1]*b[1]-a[2]*b[2]-a[3]*b[3], a[0]*b[1]+a[1]*b[0]+a[2]*b[3]-a[3]*b[2], a[0]*b[2]-a[1]*b[3]+a[2]*b[0]+a[3]*b[1], a[0]*b[3]+a[1]*b[2]-a[2]*b[1]+a[3]*b[0]];
+        const s2 = Math.SQRT1_2, q0 = [s2, 0, s2, 0];               // chip -x up
+        const q = qm(qm(q0, [Math.cos(sp / 2), Math.sin(sp / 2), 0, 0]), [Math.cos(th / 2), 0, Math.sin(th / 2), 0]);
+        const c = [q[0], -q[1], -q[2], -q[3]], up = qm(qm(c, [0, 0, 0, 1]), q);
+        setLog("acc_x", up[1] * 1000 | 0); setLog("acc_y", up[2] * 1000 | 0); setLog("acc_z", up[3] * 1000 | 0);
+        // body rates: spin 0.3 rad/s about x seen through Ry(th), plus thd about y
+        const gx = 0.3 * Math.cos(th), gz = 0.3 * Math.sin(th), gy = thd;
+        const d = 180 / Math.PI * 1000;
+        setLog("gyro_x", gx * d | 0); setLog("gyro_y", gy * d | 0); setLog("gyro_z", gz * d | 0);
+        return RAM.slice(addr - 0x20000000, addr - 0x20000000 + len);
+      }
+      throw new Error("SWD read at " + addr.toString(16) + " failed (status 0x14)");
+    }
+    async write32(addr, v) {
+      if (!this.swd) throw new Error("not connected");
+      dvR.setUint32(addr - 0x20000000, v >>> 0, true);
+      if (addr === MB + 4) setTimeout(serve, 3);
+    }
+    async close() {}
+  }
+  Fake.FILTERS = Real.FILTERS; Fake.u32 = Real.u32; Fake.hex8 = Real.hex8;
+  window.StLink = Fake;
+})();
