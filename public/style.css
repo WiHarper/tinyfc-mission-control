@@ -88,6 +88,12 @@ pre { font: 12px/1.5 "Geist Mono", ui-monospace, monospace; background: var(--ra
 #log { font: 12px/1.5 "Geist Mono", ui-monospace, monospace; color: var(--soft); }
 #log div { padding: 1px 0; }
 #err { color: var(--bad); margin-top: 10px; }
+.says { padding: 2px 0 8px; line-height: 1.45; color: var(--text); }
+.says.warn { color: var(--warn); }
+.foot { margin-top: 10px; font: 11px/1.6 "Geist Mono", ui-monospace, monospace; color: var(--muted); }
+.fill { display: flex; align-items: center; gap: 10px; margin-top: 10px; font: 11px "Geist Mono", ui-monospace, monospace; color: var(--muted); }
+.fill > div { flex: 1; height: 4px; border-radius: 2px; background: var(--raised2); overflow: hidden; }
+.fill i { display: block; height: 100%; background: var(--accent); }
 
 /* control bar */
 #controls { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 8px 14px; background: var(--card); border-top: 1px solid var(--line); flex: none; }

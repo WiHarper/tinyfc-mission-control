@@ -18,8 +18,6 @@ const STABLE = ["magic", "state", "fault", "slot", "flight", "batt_mv_boot", "vd
   "trig_source", "recordings", "fw_version", "fw_crc", "fw_size"].map(f => LOG_FIELDS.indexOf(f));
 const BOOT = 0, ARMED = 1, RECORDING = 2, FINISHING = 3, FULL = 4, BENCH = 5, FAULT = 6;
 const STATE_NAMES = ["BOOT", "ARMED", "RECORDING", "FINISHING", "FULL", "BENCH", "FAULT"];
-const STATE_HELP = ["checking or erasing the flash", "waiting for launch", "recording",
-  "writing the last pages", "recording saved: export, then erase on USB", "", "see the fault below"];
 const LIVE_STATES = [ARMED, RECORDING, FINISHING, FULL, BENCH];
 const STOP_REASONS = { 1: "landed", 2: "flash full", 3: "timer (bench)", 4: "flush timeout" };
 const FAULTS = { 1: "IMU did not configure", 2: "barometer did not configure", 3: "flash ID or protection bits wrong",
@@ -212,7 +210,34 @@ async function readFlashInfo() {
   if (h.status !== 0) throw new Error("flash info: " + (MB_STATUS[h.status] || h.status));
   const slots = [];
   for (let k = 0; k < layout()[0]; k++) slots.push(await slotUsed(k));
-  S.flash = { id: h.r_value, sr: h.flash_sr12, slots };
+  S.flash = { id: h.r_value, sr: h.flash_sr12, slots, rec: null };
+  if (v4() && slots[0]) S.flash.rec = await peekRecording(0, layout()[1]);
+}
+
+// What the recording on the flash is, from a few small reads instead of an export: page 0 (the header page: what
+// started it, battery at launch, launch time) and the last written page (if it's the end page: end time, peak g,
+// drops). Pages are written in order with nothing blank between them (aborted starts are erased), so the end is
+// found by a binary search for the first blank page, as the firmware does when it resumes. Layout: logfmt.h.
+async function peekRecording(base, size) {
+  const n = Math.floor(size / 256), u16 = (b, i) => b[i] | b[i + 1] << 8;
+  const first = await flashRead(base, 256);
+  if (u16(first, 0) !== 0x4654 || first[3] !== 1) return { unreadable: true };
+  const rec = { flight: u16(first, 4), source: first[16 + 41], battMv: u16(first, 16 + 24), tTrig: u32(first, 16 + 26) };
+  let lo = 0, hi = n;                                  // page lo is written, page hi is blank (or past the end)
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (allFF(await flashRead(base + mid * 256, 16))) hi = mid; else lo = mid;
+  }
+  rec.pages = lo + 1; rec.full = rec.pages >= n - 1;
+  const last = await flashRead(base + lo * 256, 256);
+  rec.resumed = !!(u16(last, 12) & 2);
+  if (u16(last, 0) === 0x4654 && last[3] === 3) {
+    rec.ended = true;
+    rec.dropped = u32(last, 16 + 12);
+    rec.peakG = u32(last, 16 + 32) / 1000;
+    if (!rec.resumed) rec.seconds = ((u32(last, 16 + 28) - rec.tTrig) >>> 0) / 1e6;   // the clock restarts on a reset
+  }
+  return rec;
 }
 
 // ---- actions
@@ -516,6 +541,74 @@ function renderLive() {
   }
 }
 
+// what the board is doing, in a sentence
+const STATE_SAYS = {
+  [BOOT]: "Starting up: checking the flash.",
+  [ARMED]: "On battery and armed. Recording starts at 2 g for 0.1 s, or a 10 m climb.",
+  [RECORDING]: "Recording.", [FINISHING]: "Writing the last pages.",
+  [FULL]: "Holding a recording, so it won't record again. Export it, then erase on USB power.",
+  [BENCH]: "On USB power, so launch detection is off. Record runs a 120 s test.",
+  [FAULT]: "Stopped by a fault.",
+};
+const SOURCES = { 1: "launch (acceleration)", 2: "launch (barometer climb)", 3: "bench test" };
+const mv = n => (n / 1000).toFixed(2) + " V";
+const minus = s => s.replace("-", "\u2212");
+
+function boardSection(st) {
+  let h = "<div class='says'>" + (STATE_SAYS[st.state] || "") + "</div>";
+  if (st.fault) h += row("Fault", FAULTS[st.fault] || "code " + st.fault, "bad");
+  h += row("Power", st.batt_mv_boot >= 4600 ? "USB" : "Battery, " + mv(st.batt_mv_boot) + " at start");
+  // anything wrong goes in one place; "OK" when there's nothing
+  const issues = [];
+  if (S.flash) {
+    if (S.flash.id !== 0xC84016) issues.push("flash chip not recognised (ID " + S.flash.id.toString(16) + ")");
+    if (S.flash.sr & 0x427D) issues.push("flash is write-protected");
+  }
+  if (v4()) {
+    if ((st.reset_flags >>> 29) & 1) issues.push("restarted by the watchdog");
+    if (st.spi_timeouts) issues.push(st.spi_timeouts + " flash bus timeouts");
+    if (st.adc_timeouts) issues.push(st.adc_timeouts + " voltage-reading timeouts");
+    if (st.false_starts) issues.push(st.false_starts + " false start" + (st.false_starts > 1 ? "s" : "") + " erased this power-up");
+  }
+  h += row("Health", issues.length ? issues.join("; ") : "OK", issues.length ? "warn" : "ok");
+  const ax = axes();
+  h += "<div class='row' title='rocket x, y, z = chip " + ax.join(", ") + "'><span>Mounting</span><span>nose along chip " + minus(ax[2]) + "</span></div>";
+  h += "<div class='foot'>" + (st.fw_size ? "Firmware v" + st.fw_version + " \u00B7 " + hex8(st.fw_crc) : "Firmware: old build") +
+    "<br>" + (S.link ? esc(S.link.version) + " \u00B7 " : "") + "SWD " + (S.khz >= 1000 ? S.khz / 1000 + " MHz" : S.khz + " kHz") + "</div>";
+  return h;
+}
+
+function recordingSection(st) {
+  const fl = S.flash, total = layout()[0] * layout()[1];
+  if (fl.slots.length !== 1 || !v4()) {              // firmware v3: two slots, used or not
+    return fl.slots.map((u, k) => { const done = S.exported.has(S.uid + "/" + k);
+      return row("Slot " + (k + 1), u ? (done ? "saved, exported" : "saved, not exported") : "empty", u ? (done ? "ok" : "warn") : "muted"); }).join("");
+  }
+  const r = fl.rec;
+  if (!fl.slots[0]) return "<div class='says'>Empty. " + (st.state === BENCH ? "Ready for a bench test. To arm it, power it up from the battery alone." : "") + "</div>" + fill(0, total);
+  if (!r || r.unreadable) return "<div class='says warn'>Something is on the flash, but it doesn't start like a TinyFC recording.</div>";
+  const done = S.exported.has(S.uid + "/0");
+  let h = row("Flight", "#" + r.flight);
+  h += row("Started by", (SOURCES[r.source] || "source " + r.source) + (r.resumed ? ", resumed after a reset" : ""), r.resumed ? "warn" : "");
+  if (r.seconds !== undefined) h += row("Length", r.seconds.toFixed(1) + " s" + (r.source === 3 ? "" : " from launch"));
+  let end = !r.ended ? "didn't finish (power lost?)" : r.full ? "flash full" :
+    st.recordings && st.stop_reason ? STOP_REASONS[st.stop_reason] || "code " + st.stop_reason :
+    r.source === 3 ? "timer (bench)" : "finished normally";
+  h += row("Ended", end, r.ended ? "" : "warn");
+  if (r.peakG !== undefined) h += row("Peak", r.peakG >= 31.5 ? "32 g or more (sensor limit)" : r.peakG.toFixed(1) + " g on one axis");
+  if (r.source !== 3) h += row("Battery at launch", mv(r.battMv));
+  if (r.dropped) h += row("Dropped pages", r.dropped, "warn");
+  h += row("Exported", done ? "yes, checked" : "not yet", done ? "ok" : "warn");
+  return h + fill(r.pages * 256, total);
+}
+
+// how much of the flash is used, as a thin bar
+function fill(bytes, total) {
+  const pct = 100 * bytes / total;
+  return "<div class='fill'><div><i style='width:" + pct.toFixed(1) + "%'></i></div><span>" + (bytes / 1048576).toFixed(2) + " of " +
+    (total / 1048576).toFixed(1) + " MB</span></div>";
+}
+
 const STATE_CLASS = { [ARMED]: "wait", [RECORDING]: "rec", [FINISHING]: "rec", [BENCH]: "ok", [FAULT]: "bad" };
 
 function render() {
@@ -527,33 +620,10 @@ function render() {
   if (st) { $("state").textContent = STATE_NAMES[st.state] || st.state; $("state").className = STATE_CLASS[st.state] || ""; }
   $("err").textContent = S.error || "";
 
-  // side: the board
-  let h = "";
-  if (st) {
-    if (STATE_HELP[st.state]) h += "<div class='help'>" + STATE_HELP[st.state] + "</div>";
-    if (st.fault) h += row("Fault " + st.fault, FAULTS[st.fault] || "?", "bad");
-    h += row("Power at start", (st.batt_mv_boot / 1000).toFixed(2) + " V " + (st.batt_mv_boot >= 4600 ? "(USB)" : "(battery)"));
-    h += row("Recordings", st.recordings + " since power-up");
-    if (v4() && st.false_starts) h += row("False starts", st.false_starts + " erased", "warn");
-    if (v4() && st.stop_reason) h += row("Last one ended", STOP_REASONS[st.stop_reason] || st.stop_reason);
-    if (v4() && (st.reset_flags >>> 29) & 1) h += row("Last reset", "watchdog", "warn");
-    if (v4() && (st.spi_timeouts || st.adc_timeouts)) h += row("Bus timeouts", "SPI " + st.spi_timeouts + ", ADC " + st.adc_timeouts, "warn");
-    h += row("Firmware", st.fw_size ? "v" + st.fw_version + ", " + hex8(st.fw_crc) : "old build", st.fw_size ? "" : "warn");
-    h += row("SWD", S.khz + " kHz" + (S.link ? ", " + esc(S.link.version) : ""));
-    h += row("Mounting", "rocket x, y, z = chip " + axes().join(", "));
-  } else if (linked) h = "<div class='help'>Looking for a TinyFC on the SWD wires...</div>";
-  else h = "<div class='help'>No board connected. Plug the ST-Link into this computer or phone (USB OTG), wire it to the board's SWD pads, and press Connect.</div>";
-  $("status").innerHTML = h;
-  let f = "";
-  if (st && S.flash) {
-    const idOk = S.flash.id === 0xC84016, wpOk = (S.flash.sr & 0x427D) === 0;
-    f += row("Chip", (idOk ? "GD25Q32E, 4 MB" : S.flash.id.toString(16)) + (wpOk ? "" : ", WRITE-PROTECTED"), idOk && wpOk ? "" : "bad");
-    const one = S.flash.slots.length === 1;
-    S.flash.slots.forEach((u, k) => {
-      const done = S.exported.has(S.uid + "/" + k);
-      f += row(one ? "Recording" : "Slot " + (k + 1), u ? (done ? "saved, exported" : "saved, not exported") : "empty", u ? (done ? "ok" : "warn") : "muted");
-    });
-  }
+  // side: the board, then the recording on its flash
+  $("status").innerHTML = st ? boardSection(st) : linked ? "<div class='help'>Looking for a TinyFC on the SWD wires...</div>" :
+    "<div class='help'>No board connected. Plug the ST-Link into this computer or phone (USB OTG), wire it to the board's SWD pads, and press Connect.</div>";
+  const f = st && S.flash ? recordingSection(st) : "";
   $("flash").innerHTML = f;
   $("flashBox").hidden = !f;
   renderLive();
