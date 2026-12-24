@@ -600,6 +600,7 @@ const JOB_TITLES = { export: "Exporting", erase: "Erasing", record: "Starting a 
 
 // the status block: one title, one line of detail, a bar while something runs. tone: idle ok busy rec warn bad
 function hero(st) {
+  if (!navigator.usb) return { tone: "bad", title: "This browser can't use USB", sub: "Mission Control needs WebUSB: Chrome or Edge on a computer, or Chrome on Android." };
   if (!S.link) return { tone: "idle", title: "Not connected", sub: "Plug the ST-Link into this computer or phone (USB OTG), wire it to the board's SWD pads, and press Connect." };
   if (S.busy) {
     const p = S.progress.replace(/^slot 1: /, ""), pct = /\((\d+)%\)/.exec(p), left = /about (\S+) left/.exec(p);
