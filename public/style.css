@@ -84,6 +84,7 @@ input[type=text] { font: 14px "Geist Mono", ui-monospace, monospace; padding: 6p
 .row > span:first-child { color: var(--muted); white-space: nowrap; }
 .row > span:last-child { text-align: right; overflow-wrap: anywhere; color: var(--text); }
 .row > span.ok { color: var(--ok); } .row > span.warn { color: var(--warn); } .row > span.bad { color: var(--bad); } .row > span.muted { color: var(--muted); }
+.row small { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); }
 .mono { font-family: "Geist Mono", ui-monospace, monospace; font-size: 12px; }
 
 /* the status block: what's happening, at a glance */

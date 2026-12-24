@@ -12,10 +12,11 @@ const LOG_FIELDS = ["magic", "state", "fault", "slot", "flight", "batt_mv_boot",
   "p_raw", "t_raw", "batt_mv_now", "live_count", "fw_version", "fw_crc", "fw_size", "uid0", "uid1", "uid2",
   // v4 only (on v3 these words are whatever follows the block in RAM: use them only if fw_version >= 4)
   "num_slots", "slot_size", "false_starts", "stop_reason", "reset_flags", "spi_timeouts", "adc_timeouts",
-  "name0", "name1", "name2", "name3"];
+  "name0", "name1", "name2", "name3",
+  "mount"];                                            // v5: the mounting, kept on the board (encoding: mountWord)
 // fields that change only on events, so two quick reads must agree on them (a bad cable can flip bits unseen)
 const STABLE = ["magic", "state", "fault", "slot", "flight", "batt_mv_boot", "vdda_mv_boot", "nonblank0", "nonblank1",
-  "trig_source", "recordings", "fw_version", "fw_crc", "fw_size"].map(f => LOG_FIELDS.indexOf(f));
+  "trig_source", "recordings", "fw_version", "fw_crc", "fw_size", "mount"].map(f => LOG_FIELDS.indexOf(f));
 const BOOT = 0, ARMED = 1, RECORDING = 2, FINISHING = 3, FULL = 4, BENCH = 5, FAULT = 6;
 const STATE_NAMES = ["BOOT", "ARMED", "RECORDING", "FINISHING", "FULL", "BENCH", "FAULT"];
 const LIVE_STATES = [ARMED, RECORDING, FINISHING, FULL, BENCH];
@@ -43,7 +44,7 @@ function boardName() {
   return BOARDS[S.uid] || null;
 }
 const WINDOW = 8192, HDR = 64;
-const CMD_INFO = 1, CMD_READ = 2, CMD_BLANK = 3, CMD_ERASE = 4, CMD_TRIGGER = 5, CMD_SET_NAME = 6;
+const CMD_INFO = 1, CMD_READ = 2, CMD_BLANK = 3, CMD_ERASE = 4, CMD_TRIGGER = 5, CMD_SET_NAME = 6, CMD_SET_MOUNT = 7;
 const ERASE_KEY = 0xE7A5E000, NAME_KEY = 0x4E414D45;
 const MB_FIELDS = ["magic", "req_seq", "cmd", "arg0", "arg1", "key", "done_seq", "status", "r_addr", "r_len", "r_crc32",
   "r_value", "batt_mv", "flash_sr12", "busy_ms", "reserved"];
@@ -348,11 +349,38 @@ async function doRename(uidAtConfirm, name) {
   else say("rename: " + (h.status === 1 ? "this firmware can't store a name (v4 needed)" : MB_STATUS[h.status] || h.status), "bad");
 }
 
+// ---- mounting: which chip axis lies along each rocket axis, as ["+y", "-z", "-x"] for rocket x, y, z (z = nose).
+// Firmware v5 keeps it on the board with the name (boardname.h); older firmware: in this browser, as before.
+const AXES_KEY = "tinyfc-axes", SLED = ["+y", "-z", "-x"];      // Orion's sled: header strip toward the tail
+const v5 = () => !!(S.st && S.st.fw_version >= 5);
+// on the board: byte k = 0x80 | 0x04 if minus | chip axis (0 x, 1 y, 2 z), for rocket x, y, z
+function mountWord(ax) { return ax.reduce((w, sp, k) => w | (0x80 | (sp[0] === "-" ? 4 : 0) | "xyz".indexOf(sp[1])) << (8 * k), 0) >>> 0; }
+function mountAxes(w) {
+  if (!w) return null;
+  const ax = [0, 1, 2].map(k => (w >>> (8 * k)) & 0xFF);
+  if (ax.some(b => !(b & 0x80) || (b & 3) > 2)) return null;
+  return ax.map(b => (b & 4 ? "-" : "+") + "xyz"[b & 3]);
+}
+function mountSource() {                                 // where axes() came from: board, browser or default
+  if (v5()) return mountAxes(S.st.mount) ? "board" : "default";
+  try { if (JSON.parse(localStorage.getItem(AXES_KEY)).axes) return "browser"; } catch (_) {}
+  return "default";
+}
+function axes() {
+  if (v5()) return mountAxes(S.st.mount) || SLED;
+  try { return JSON.parse(localStorage.getItem(AXES_KEY)).axes || SLED; } catch (_) { return SLED; }
+}
+// the nose direction in words: the header strip (J1/J3) is the board's +x end. y and z are given as chip axes
+// (their directions on the board haven't been checked against the IMU datasheet's drawing)
+function noseWords(nose) {
+  if (nose === "+x") return "header strip toward the nose";
+  if (nose === "-x") return "header strip toward the tail";
+  return "nose along chip " + minus(nose);
+}
+
 // axis setup: stand the rocket (board in its sled) nose-up and still; the axis reading about +1 g or -1 g is the
-// rocket's long axis. Same rule as tinyfc.py; kept in this browser (it's the sled's mounting, not the board's).
-const AXES_KEY = "tinyfc-axes";
-function axes() { try { return JSON.parse(localStorage.getItem(AXES_KEY)).axes; } catch (_) { return ["+y", "-z", "-x"]; } }
-async function doAxes() {
+// rocket's long axis. Same rule as tinyfc.py.
+async function doAxes(uidAtConfirm) {
   const st = await readStatus(), a = [st.acc_x, st.acc_y, st.acc_z];
   const k = [0, 1, 2].reduce((m, i) => Math.abs(a[i]) > Math.abs(a[m]) ? i : m, 0);
   const others = [0, 1, 2].filter(i => i !== k).map(i => Math.abs(a[i]));
@@ -362,10 +390,28 @@ async function doAxes() {
   }
   const n = "xyz", sg = a[k] > 0 ? "+" : "-";
   const ax = ["+" + n[(k + 1) % 3], sg + n[(k + 2) % 3], sg + n[k]];
-  localStorage.setItem(AXES_KEY, JSON.stringify({ axes: ax, measured_mg: a, date: timestamp().slice(0, 8) }));
-  say("axes saved: rocket x, y, z = chip " + ax.join(", ") + " (measured " + a.join(" ") + " mg)", "ok");
+  if (st.fw_version >= 5) {
+    const uid = await readUid();
+    if (uid !== uidAtConfirm || st.state !== BENCH) { say("axis setup cancelled: not the same board in BENCH", "bad"); return; }
+    const { h } = await request(CMD_SET_MOUNT, mountWord(ax), 0, NAME_KEY, 0, 5000);
+    if (h.status !== 0) { say("axis setup: the board refused (" + (MB_STATUS[h.status] || h.status) + ")", "bad"); return; }
+    S.st = await readStatus();
+    if (mountAxes(S.st.mount) === null || mountAxes(S.st.mount).join() !== ax.join()) { say("axis setup: the board didn't keep it; try again", "bad"); return; }
+    say("mounting saved on the board: " + noseWords(ax[2]), "ok");
+  } else {
+    localStorage.setItem(AXES_KEY, JSON.stringify({ axes: ax, measured_mg: a, date: timestamp().slice(0, 8) }));
+    say("mounting saved in this browser (firmware v5 keeps it on the board): " + noseWords(ax[2]), "ok");
+  }
+  applyMounting();
+}
+// the view and the roll reference follow the mounting whenever it changes
+let shownMount = null;
+function applyMounting() {
+  const ax = axes();
+  if (ax.join() === shownMount) return;
+  shownMount = ax.join();
   if (view) view.setMounting(ax);
-  att.resetHeading(...headingAxes());
+  if (att.ready) att.resetHeading(...headingAxes());
 }
 // one chip-axis reading in rocket axes ("-x" -> minus the chip x value)
 function rocketAxis(st, spec, kind) {
@@ -407,6 +453,7 @@ async function mainLoop() {
       S.st = st; S.error = "";
       if (st.state !== S.lastFlashState && MAILBOX_STATES.includes(st.state)) await readFlashInfo();
       S.lastFlashState = st.state;
+      applyMounting();
       feedAttitude();
       render();
       // between full status checks (two reads that must agree), the live values ~20 times a second for the 3D
@@ -467,7 +514,7 @@ function saveFile(name, data, type) {
 // ---- attitude and the 3D view
 const att = new TinyAttitude.Attitude();
 let view = null;
-try { view = new TinyView.View(document.getElementById("c3d")); view.setMounting(axes()); }
+try { view = new TinyView.View(document.getElementById("c3d")); view.setMounting(axes()); shownMount = axes().join(); }
 catch (e) { console.warn("3D view unavailable:", e); }
 // chip-axes vectors of the rocket's nose (rocket z) and side (rocket x), from the mounting
 function chipVec(spec) { const v = [0, 0, 0]; v["xyz".indexOf(spec[1])] = spec[0] === "-" ? -1 : 1; return v; }
@@ -579,6 +626,16 @@ function hero(st) {
   return { tone: done ? "ok" : "warn", title: "Recording saved", sub: (done ? "exported and checked" : "not exported yet") + next, subTone: done ? "" : "warn" };
 }
 
+// the mounting in words, with where it's kept underneath
+function mountingRow(ax) {
+  const src = mountSource();
+  const where = src === "board" ? "saved on the board" : src === "browser" ? "saved in this browser" :
+    "not set: assuming the sled. Stand it nose-up and press Axis setup";
+  return "<div class='row' title='rocket x, y, z = chip " + ax.join(", ") + "'><span>Mounting</span><span>" +
+    (src === "default" ? "<span class='warn'>Not set</span>" : noseWords(ax[2])) +
+    "<small>" + (src === "default" ? where : "nose = chip " + minus(ax[2]) + " · " + where) + "</small></span></div>";
+}
+
 function boardSection(st) {
   const issues = [];
   if (S.flash) {
@@ -593,7 +650,7 @@ function boardSection(st) {
   }
   const ax = axes();
   return row("Health", issues.length ? issues.join("; ") : "OK", issues.length ? "warn" : "ok") +
-    "<div class='row' title='rocket x, y, z = chip " + ax.join(", ") + "'><span>Mounting</span><span>nose along chip " + minus(ax[2]) + "</span></div>" +
+    mountingRow(ax) +
     row("Firmware", st.fw_size ? "v" + st.fw_version + " <span class='mono muted'>" + hex8(st.fw_crc) + "</span>" : "old build", st.fw_size ? "" : "warn") +
     row("Link", (S.link ? esc(S.link.version.replace(/^fake /, "fake ")) + ", " : "") + (S.khz >= 1000 ? S.khz / 1000 + " MHz" : S.khz + " kHz"));
 }
@@ -662,7 +719,7 @@ function render() {
   $("export").disabled = !ready;
   $("erase").disabled = !(ready && st.state === BENCH);
   $("record").disabled = !(ready && st.state === BENCH && blank);
-  $("axesBtn").disabled = !(ready && [ARMED, FULL, BENCH].includes(st.state));
+  $("axesBtn").disabled = !(ready && (v5() ? st.state === BENCH : [ARMED, FULL, BENCH].includes(st.state)));
   $("zero").disabled = !(st && LIVE_STATES.includes(st.state));
   $("rename").disabled = !(ready && st.state === BENCH && v4());
   $("rename").title = v4() ? "Name this board (kept on the board)" : "needs firmware v4";
@@ -686,7 +743,7 @@ $("disconnect").onclick = () => { if (S.link) { S.wantDisconnect = true; jobs = 
 function queue(name, fn) { if (S.queued || S.busy) return; S.queued = name; jobs.push([name, fn]); render(); }
 $("export").onclick = () => queue("export", doExport);
 $("record").onclick = () => queue("record", doTrigger);
-$("axesBtn").onclick = () => queue("axis setup", doAxes);
+$("axesBtn").onclick = () => { const uid = S.uid; queue("axis setup", () => doAxes(uid)); };
 $("zero").onclick = () => { S.zeroAlt = null; renderLive(); };
 $("resetHeading").onclick = () => { if (att.ready) { att.resetHeading(...headingAxes()); if (view) view.setAttitude(att.q); renderLive(); } };
 function setView(mode) { if (view) view.setMode(mode); $("vRocket").classList.toggle("on", mode === "rocket"); $("vBoard").classList.toggle("on", mode === "board"); }
