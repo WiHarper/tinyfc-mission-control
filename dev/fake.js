@@ -3,7 +3,7 @@
 "use strict";
 (function () {
   const Real = window.StLink;
-  const FW = +(new URLSearchParams(location.search).get("fw") || 5);   // ?fw=4: a board without the mounting
+  const FW = +(new URLSearchParams(location.search).get("fw") || 6);   // ?fw=5: no shadow logic, ?fw=4: no mounting
   const RAM = new Uint8Array(24 * 1024), FLASH = new Uint8Array(0x400000).fill(0xFF);
   const LOG = 0x20000100, MB = 0x20000400, UIDB = new Uint8Array(12);
   const dvR = new DataView(RAM.buffer);
@@ -13,7 +13,7 @@
     "imu_overruns", "max_amag_mg", "recordings", "loop_max_us", "acc_x", "acc_y", "acc_z", "gyro_x", "gyro_y", "gyro_z",
     "p_raw", "t_raw", "batt_mv_now", "live_count", "fw_version", "fw_crc", "fw_size", "uid0", "uid1", "uid2",
     "num_slots", "slot_size", "false_starts", "stop_reason", "reset_flags", "spi_timeouts", "adc_timeouts",
-    "name0", "name1", "name2", "name3", "mount"];
+    "name0", "name1", "name2", "name3", "mount", "fl_state", "fl_agl_cm", "kf_h_cm", "kf_v_cms", "fl_axial_mg"];
   const setLog = (f, v) => dvR.setInt32(LOG - 0x20000000 + 4 * F.indexOf(f), v, true);
   setLog("magic", 0x10C6E401); setLog("state", 5); setLog("batt_mv_boot", 4950); setLog("recordings", 0);
   setLog("fw_version", FW); setLog("num_slots", 1); setLog("slot_size", 0x3FF000); setLog("stop_reason", 1);
@@ -97,6 +97,11 @@
         const q = qm(qm(q0, [Math.cos(sp / 2), Math.sin(sp / 2), 0, 0]), [Math.cos(th / 2), 0, Math.sin(th / 2), 0]);
         const c = [q[0], -q[1], -q[2], -q[3]], up = qm(qm(c, [0, 0, 0, 1]), q);
         setLog("acc_x", up[1] * 1000 | 0); setLog("acc_y", up[2] * 1000 | 0); setLog("acc_z", up[3] * 1000 | 0);
+        // the shadow logic: ready after 2 s held still and upright, not ready while it rocks
+        FAKE.stillSince = FAKE.still ? (FAKE.stillSince || t) : 0;
+        const ready = FAKE.still && t - FAKE.stillSince > 2;
+        setLog("fl_state", ready ? 1 : 0);
+        setLog("kf_h_cm", ready ? Math.round(3 * Math.sin(t)) : 0); setLog("kf_v_cms", ready ? Math.round(2 * Math.cos(t)) : 0);
         // body rates: spin 0.3 rad/s about x seen through Ry(th), plus thd about y
         const gx = 0.3 * Math.cos(th), gz = 0.3 * Math.sin(th), gy = thd;
         const d = 180 / Math.PI * 1000;

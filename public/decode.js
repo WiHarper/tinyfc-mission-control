@@ -205,6 +205,31 @@
   // Python's %.Nf rounds the exact binary value half-to-even; toFixed rounds the exact value too, so they agree
   const fx = (v, d) => v.toFixed(d);
 
+  // firmware v6: what the shadow flight logic and Kalman filter decided, in one line (null before v6);
+  // the same text as decode_log.py's shadow_line()
+  const NOFIRE_WHY = { 1: "after an unexpected reset", 2: "below 30 m" };
+  const SAFE_WHY = { 1: "launch before it was ready", 2: "barometer gap in flight", 3: "a sensor failed its check at boot" };
+  function shadowLine(f) {
+    const ev = f.records.filter(r => r[0] === "event").map(r => [r[1], r[2], r[3]]);
+    if (!ev.some(e => e[1] >= 5)) return null;
+    const tr = ev.find(e => e[1] === 1 || e[1] === 3), t0 = tr ? tr[0] : ev[0][0];
+    const T = t => { const d = ((t - t0) | 0) / 1e6; return "T" + (d < 0 ? "-" : "+") + Math.abs(d).toFixed(1) + " s"; };
+    const dm = a => (a >= 32768 ? a - 65536 : a) / 10;
+    const got = {}; for (const e of ev) if (!(e[1] in got)) got[e[1]] = [e[0], e[2]];
+    const parts = [];
+    if (got[5] && got[5][1] === 0 && !got[6]) parts.push("not ready at the start (it needs 2 s still and nose-up first)");
+    else if (!got[7] && !got[13]) parts.push("ready, no launch seen");
+    if (got[7]) parts.push("launch " + T(got[7][0] - got[7][1] * 1000));
+    if (got[8]) parts.push("burnout " + T(got[8][0] - got[8][1] * 1000));
+    if (got[9]) parts.push("apogee " + T(got[9][0]) + " at " + dm(got[9][1]).toFixed(1) + " m");
+    if (got[14]) parts.push("Kalman apogee " + T(got[14][0]) + " at " + dm(got[14][1]).toFixed(1) + " m");
+    if (got[10]) parts.push("would fire " + T(got[10][0]));
+    if (got[11]) parts.push("would not fire: " + (NOFIRE_WHY[got[11][1]] || "?"));
+    if (got[12]) parts.push("landed " + T(got[12][0]));
+    if (got[13]) parts.push("gave up: " + (SAFE_WHY[got[13][1]] || "?"));
+    return parts.join("; ");
+  }
+
   function flightSummary(f, boardName) {
     const n = flightNumbers(f), problems = logOk(f), h = f.header || {}, L = [];
     const bench = f.records.some(r => r[0] === "event" && r[2] === 3);
@@ -229,6 +254,8 @@
       L.push("Reset       the board reset " + resets.length + " time" + (resets.length > 1 ? "s" : "") + " during the recording (at T+" +
              resets.map(t => fx((t - t0) / 1e6, 1)).join(", ") + " s) and carried on; under 1 s missing each time");
     }
+    const sh = shadowLine(f);
+    if (sh) L.push("Shadow      " + sh);
     L.push("Log         " + (problems.length ? problems.join("; ") : "OK") + " (" + f.pages.length + " pages)");
     L.push("Board       " + (boardName || "unnamed") + (h.uid ? " (ID " + h.uid + ")" : "") + ", firmware v" +
            (h.fw_version !== undefined ? h.fw_version : "?"));
@@ -275,7 +302,9 @@
   // Python's str() of a float (shortest round trip, like JS, but "4.0" not "4")
   const pyFloat = x => Number.isInteger(x) ? x.toFixed(1) : String(x);
   const CRLF = "\r\n";                          // Python's csv module ends lines this way
-  const EVENT_NAMES = { 1: "launch_trigger", 2: "end", 3: "bench_trigger", 4: "resumed" };
+  const EVENT_NAMES = { 1: "launch_trigger", 2: "end", 3: "bench_trigger", 4: "resumed",
+    5: "fl_state", 6: "fl_pad", 7: "fl_launch", 8: "fl_burnout", 9: "fl_apogee", 10: "fl_fire",
+    11: "fl_nofire", 12: "fl_landed", 13: "fl_safe", 14: "kf_apogee" };
   const PAGE_TYPES = { 1: "header", 2: "data", 3: "end" };
 
   function csvFiles(f) {

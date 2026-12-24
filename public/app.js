@@ -13,7 +13,8 @@ const LOG_FIELDS = ["magic", "state", "fault", "slot", "flight", "batt_mv_boot",
   // v4 only (on v3 these words are whatever follows the block in RAM: use them only if fw_version >= 4)
   "num_slots", "slot_size", "false_starts", "stop_reason", "reset_flags", "spi_timeouts", "adc_timeouts",
   "name0", "name1", "name2", "name3",
-  "mount"];                                            // v5: the mounting, kept on the board (encoding: mountWord)
+  "mount",                                             // v5: the mounting, kept on the board (encoding: mountWord)
+  "fl_state", "fl_agl_cm", "kf_h_cm", "kf_v_cms", "fl_axial_mg"];   // v6: the shadow flight logic and Kalman filter
 // fields that change only on events, so two quick reads must agree on them (a bad cable can flip bits unseen)
 const STABLE = ["magic", "state", "fault", "slot", "flight", "batt_mv_boot", "vdda_mv_boot", "nonblank0", "nonblank1",
   "trig_source", "recordings", "fw_version", "fw_crc", "fw_size", "mount"].map(f => LOG_FIELDS.indexOf(f));
@@ -360,6 +361,7 @@ async function doRename(uidAtConfirm, name) {
 // Firmware v5 keeps it on the board with the name (boardname.h); older firmware: in this browser, as before.
 const AXES_KEY = "tinyfc-axes", SLED = ["+y", "-z", "-x"];      // Orion's sled: header strip toward the tail
 const v5 = () => !!(S.st && S.st.fw_version >= 5);
+const v6 = () => !!(S.st && S.st.fw_version >= 6);
 // on the board: byte k = 0x80 | 0x04 if minus | chip axis (0 x, 1 y, 2 z), for rocket x, y, z
 function mountWord(ax) { return ax.reduce((w, sp, k) => w | (0x80 | (sp[0] === "-" ? 4 : 0) | "xyz".indexOf(sp[1])) << (8 * k), 0) >>> 0; }
 function mountAxes(w) {
@@ -579,6 +581,9 @@ function tile(line) {
   if (!m) return null;
   const [, label, value] = m;
   if (label === "Board") return null;                      // shown underneath instead
+  if (label === "Shadow")                                  // firmware v6: one decision per line
+    return "<div class='tile wide'><div class='lab'>Flight logic (shadow)</div><div class='det'>" +
+      value.split("; ").map(esc).join("<br>") + "</div></div>";
   const v = /^(>?[\d.]+(?:-[\d.]+)?)\s?(m\/s|deg\/s|m|g|s|V)\b\s*(.*)$/.exec(value) || /^(OK)\b\s*(.*)$/.exec(value);
   const warn = label === "Reset" || (label === "Log" && !/^OK\b/.test(value));
   let big = "", det = value;
@@ -680,6 +685,17 @@ function mountingRow(ax) {
     "<small>" + (src === "default" ? where : "nose = chip " + minus(ax[2]) + " · " + where) + "</small></span></div>";
 }
 
+// firmware v6: the flight logic and the Kalman filter run in shadow mode (they log what they'd do; nothing fires)
+const FL_STATES = ["Not ready", "Ready", "Boost", "Coast", "Descent", "Landed", "Gave up"];
+function logicRow(st) {
+  const s = st.fl_state, m = v => (Math.round(v / 10) / 10 || 0).toFixed(1);   // || 0: no "-0.0"
+  const sub = s === 0 ? "stand it nose-up and still for 2 s" :
+    s === 6 ? "until the next power-up" :
+    "Kalman " + m(st.kf_h_cm) + " m, " + (Math.round(st.kf_v_cms / 10) >= 0 ? "+" : "") + m(st.kf_v_cms) + " m/s";
+  return "<div class='row'><span>Flight logic</span><span class='" + (s === 6 ? "warn" : s >= 1 ? "ok" : "") + "'>" +
+    esc(FL_STATES[s] || "?") + "<small>" + esc(sub) + "</small></span></div>";
+}
+
 function boardSection(st) {
   const issues = [];
   if (S.flash) {
@@ -694,7 +710,7 @@ function boardSection(st) {
   }
   const ax = axes();
   return row("Health", issues.length ? issues.join("; ") : "OK", issues.length ? "warn" : "ok") +
-    mountingRow(ax) +
+    mountingRow(ax) + (v6() ? logicRow(st) : "") +
     row("Firmware", st.fw_size ? "v" + st.fw_version + " <span class='mono muted'>" + hex8(st.fw_crc) + "</span>" : "old build", st.fw_size ? "" : "warn") +
     row("Link", (S.link ? esc(S.link.version.replace(/^fake /, "fake ")) + ", " : "") + (S.khz >= 1000 ? S.khz / 1000 + " MHz" : S.khz + " kHz"));
 }
@@ -782,7 +798,7 @@ function render() {
   $("rename").title = v4() ? "Name this board (kept on the board)" : "needs firmware v4";
   $("renameForm").hidden = !S.renaming;
   $("disconnect").disabled = !!(S.busy || S.wantDisconnect);
-  $("disconnect").textContent = S.wantDisconnect ? "Disconnecting..." : "Disconnect";
+  $("disconnect").lastChild.textContent = S.wantDisconnect ? "Disconnecting..." : "Disconnect";
   $("confirm").hidden = !S.confirm;
   if (S.confirm) $("confirmText").innerHTML = S.confirm.text;
 }
