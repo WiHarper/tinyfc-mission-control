@@ -33,7 +33,9 @@ button.danger:hover:not(:disabled) { border-color: var(--bad); color: var(--bad)
 input[type=text] { font: 14px "Geist Mono", ui-monospace, monospace; padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--page); color: var(--text); }
 
 /* one full-window app: the 3D stage and the side column above one control bar */
-#app { display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow-x: hidden; }
+/* pinned to the visible window's edges: a height unit (100vh, 100dvh) can come out taller than the window an
+   installed app gets on Android, which pushed the button bar off the bottom */
+#app { position: fixed; inset: 0; display: flex; flex-direction: column; overflow: hidden; }
 #main { flex: 1; min-height: 0; display: flex; }
 #stage { position: relative; flex: 1; min-width: 0; overflow: hidden; background: var(--page); }
 #c3d { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
@@ -139,7 +141,6 @@ button.more:hover:not(:disabled) { background: none; border-color: transparent; 
    the button bar stays at the bottom. Safe-area insets keep clear of the status bar and the gesture bar. */
 @media (max-width: 820px) {
   html, body { overflow: hidden; overscroll-behavior: none; }
-  #app { height: 100vh; height: 100dvh; }
   #main { flex-direction: column; min-height: 0; }
   #stage { flex: none; height: 52%; min-height: 260px; }
   #side { flex: 1; min-height: 0; width: auto; border-left: 0; border-top: 1px solid var(--line); overflow-y: auto; overscroll-behavior: contain; }
