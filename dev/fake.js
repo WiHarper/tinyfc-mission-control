@@ -42,12 +42,30 @@
     else if (cmd === 4) {
       if (key !== 0xE7A5E000) status = 3;
       else { FLASH.fill(0xFF); FAKE.erased = true; setMb(56, 4950); setMb(60, 21000); }
-    } else if (cmd === 5) { if (FLASH.subarray(0, 4096).every(x => x === 0xFF)) FAKE.triggered = true; else status = 8; }
+    } else if (cmd === 5) {
+      if (FLASH.subarray(0, 4096).every(x => x === 0xFF)) { FAKE.triggered = true; FAKE.recStart = performance.now(); setLog("state", 2); setLog("trig_source", 3); setLog("stop_reason", 0); }
+      else status = 8;
+    }
     else if (cmd === 6) {
       if (key !== 0x4E414D45) status = 3;
       else { const n = RAM.slice(MB - 0x20000000 + 64, MB - 0x20000000 + 80); for (let i = 0; i < 4; i++) setLog("name" + i, new DataView(n.buffer).getInt32(4 * i, true)); }
     } else status = 1;
     setMb(28, status); setMb(24, seq);
+  }
+
+  // a bench recording as the firmware does it: RECORDING for FAKE.recSeconds (120 s like the real one unless a test
+  // shortens it), FINISHING for a second, then back to BENCH with a header page, data pages and an end page written
+  function benchRecording() {
+    if (!FAKE.recStart) return;
+    const dur = FAKE.recSeconds || 120, el = (performance.now() - FAKE.recStart) / 1000;
+    if (el < dur) { setLog("state", 2); setLog("pages_written", el * 59 | 0); setLog("imu_samples", el * 947 | 0); return; }
+    if (el < dur + 1) { setLog("state", 3); return; }
+    const n = dur * 59 | 0, dv = new DataView(FLASH.buffer), tTrig = 5000000;
+    for (let k = 0; k < n; k++) { dv.setUint16(k * 256, 0x4654, true); FLASH[k * 256 + 2] = 1; FLASH[k * 256 + 3] = k === 0 ? 1 : k === n - 1 ? 3 : 2; dv.setUint16(k * 256 + 4, 2, true); dv.setUint16(k * 256 + 12, 0, true); }
+    dv.setUint16(16 + 24, 4950, true); dv.setUint32(16 + 26, tTrig, true); FLASH[16 + 41] = 3;
+    const e = (n - 1) * 256 + 16;
+    dv.setUint32(e, n, true); dv.setUint32(e + 4, dur * 947, true); dv.setUint32(e + 12, 0, true); dv.setUint32(e + 28, tTrig + dur * 1e6, true); dv.setUint32(e + 32, 1130, true);
+    setLog("state", 5); setLog("recordings", 1); setLog("stop_reason", 3); FAKE.recStart = null;
   }
 
   class Fake {
@@ -60,6 +78,7 @@
       if (!this.swd) throw new Error("not connected");
       if (addr >= 0x1FFF7550 && addr < 0x1FFF7560) return UIDB.slice(addr - 0x1FFF7550, addr - 0x1FFF7550 + len);
       if (addr >= 0x20000000) {
+        benchRecording();
         // live counter changes every read, like the real board
         setLog("live_count", (performance.now() | 0)); setLog("batt_mv_now", 4950 + (Math.random() * 10 | 0));
         setLog("p_raw", (98000 + Math.random() * 2) * 64 | 0);

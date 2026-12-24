@@ -50,12 +50,16 @@
     </section>
 
     <aside id="side">
-      <h2>Board</h2>
-      <div id="status"><div class="help">No board connected. Plug the ST-Link into this computer or phone (USB OTG), wire it to the board's SWD pads, and press Connect.</div></div>
+      <div id="hero">
+        <div id="heroTitle"><i id="heroDot"></i><span id="heroText">Not connected</span></div>
+        <div id="heroSub">Plug the ST-Link into this computer or phone (USB OTG), wire it to the board's SWD pads, and press Connect.</div>
+        <div id="heroBar" hidden><i></i></div>
+      </div>
       <div id="err"></div>
       <section id="flashBox" hidden><h2>Recording</h2><div id="flash"></div></section>
+      <section id="boardBox" hidden><h2>Board</h2><div id="status"></div></section>
       <section id="sumBox" hidden><h2>Exported</h2><div id="summaries"></div></section>
-      <section id="logBox" hidden><h2>Activity</h2><div id="log"></div></section>
+      <section id="logBox" hidden><h2>Activity</h2><div id="log"></div><button class="quiet more" id="logMore" hidden></button></section>
     </aside>
   </div>
 
@@ -72,7 +76,7 @@
       <button id="rename">Rename</button>
       <button id="erase" class="danger">Erase</button>
     </div>
-    <div id="progress"></div>
+    <div class="spacer"></div>
     <div class="group">
       <button class="quiet ico" id="theme" title="Light or dark">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg>

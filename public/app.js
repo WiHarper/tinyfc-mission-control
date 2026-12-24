@@ -330,7 +330,7 @@ async function doErase(uidAtConfirm) {
 
 async function doTrigger() {
   const { h } = await request(CMD_TRIGGER, 0, 0, 0, 0, 5000);
-  if (h.status === 0) say("recording started (120 s; the board says busy until it's done)", "ok");
+  if (h.status === 0) say("bench recording started (120 s)", "ok");
   else say("record: " + (MB_STATUS[h.status] || h.status), "bad");
 }
 
@@ -389,8 +389,8 @@ async function mainLoop() {
         await S.link.connect(S.khz);
         const uid = await readUid();
         if (uid !== S.uid) { S.flash = null; S.lastFlashState = null; S.logAddr = S.mbAddr = null; S.seq = 0; S.zeroAlt = null; att.reset(); S.lastLive = null; }
+        if (uid !== S.uid) say("connected to " + uid, "ok");   // a reconnect to the same board isn't news
         S.uid = uid;
-        say("connected: board ID " + uid, "ok");
       }
       if (jobs.length) {
         const [name, fn] = jobs.shift();
@@ -488,10 +488,15 @@ function feedAttitude() {
 const $ = id => document.getElementById(id);
 function say(msg, cls) {
   const d = document.createElement("div"), t = new Date();
-  d.textContent = t.toTimeString().slice(0, 8) + "  " + msg; if (cls) d.className = cls;
+  const tm = document.createElement("time"), m = document.createElement("span");
+  tm.textContent = t.toTimeString().slice(0, 5); tm.title = t.toTimeString().slice(0, 8); m.textContent = msg;
+  d.append(tm, m); if (cls) d.className = cls;
   $("log").prepend(d);
   $("logBox").hidden = false;
   while ($("log").childNodes.length > 80) $("log").lastChild.remove();
+  const n = $("log").childNodes.length;               // the newest six show; the rest behind "Show all"
+  $("logMore").hidden = n <= 6;
+  if (!$("log").classList.contains("all")) $("logMore").textContent = "Show all " + n;
 }
 function row(label, value, cls) { return "<div class='row'><span>" + label + "</span><span class='" + (cls || "") + "'>" + value + "</span></div>"; }
 function esc(s) { return String(s).replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]); }
@@ -541,23 +546,40 @@ function renderLive() {
   }
 }
 
-// what the board is doing, in a sentence. Connected to Mission Control it's on USB power, so in BENCH, which needs
-// no explaining; the rest only show up in unusual cases.
-const STATE_SAYS = {
-  [BOOT]: "Starting up: checking the flash.",
-  [ARMED]: "On battery and armed. Recording starts at 2 g for 0.1 s, or a 10 m climb.",
-  [RECORDING]: "Recording.", [FINISHING]: "Writing the last pages.",
-  [FULL]: "Holding a recording, so it won't record again. Export it, then erase on USB power.",
-  [FAULT]: "Stopped by a fault.",
-};
 const SOURCES = { 1: "launch (acceleration)", 2: "launch (barometer climb)", 3: "bench test" };
 const mv = n => (n / 1000).toFixed(2) + " V";
 const minus = s => s.replace("-", "\u2212");
+const JOB_TITLES = { export: "Exporting", erase: "Erasing", record: "Starting a recording", "axis setup": "Measuring the axes", rename: "Saving the name" };
+
+// the status block: one title, one line of detail, a bar while something runs. tone: idle ok busy rec warn bad
+function hero(st) {
+  if (!S.link) return { tone: "idle", title: "Not connected", sub: "Plug the ST-Link into this computer or phone (USB OTG), wire it to the board's SWD pads, and press Connect." };
+  if (S.busy) {
+    const p = S.progress.replace(/^slot 1: /, ""), pct = /\((\d+)%\)/.exec(p), left = /about (\S+) left/.exec(p);
+    return { tone: "busy", title: JOB_TITLES[S.busy] || S.busy, pct: pct ? +pct[1] : undefined,
+      sub: pct ? pct[1] + "%" + (left ? " \u00B7 " + left[1] + " left" : "") : p || "" };
+  }
+  if (!st) return { tone: S.error ? "bad" : "idle", title: "Looking for the board", sub: S.error ? "" : "on the SWD wires" };
+  if (st.fault) return { tone: "bad", title: "Fault", sub: FAULTS[st.fault] || "code " + st.fault, subTone: "bad" };
+  const next = S.queued ? " \u00B7 " + S.queued + " next" : "";
+  switch (st.state) {
+    case BOOT: return { tone: "busy", title: "Starting up", sub: "checking the flash" };
+    case ARMED: return { tone: "ok", title: "Armed", sub: "recording starts at 2 g for 0.1 s, or a 10 m climb" };
+    case RECORDING: {
+      const sec = st.imu_samples / 947, bench = st.trig_source === 3;
+      return { tone: "rec", title: "Recording", pct: bench ? Math.min(100, sec / 1.2) : undefined,
+        sub: (bench ? Math.floor(sec) + " of 120 s" : Math.floor(sec) + " s") + " \u00B7 " + (st.pages_written * 256 / 1048576).toFixed(1) + " MB" };
+    }
+    case FINISHING: return { tone: "rec", title: "Finishing", sub: "writing the last pages" };
+  }
+  const f = S.flash, has = f && f.slots.some(Boolean);
+  if (!f) return { tone: "ok", title: "Connected", sub: "reading the flash" + next };
+  if (!has) return { tone: "ok", title: "Ready", sub: "flash is empty" + next };
+  const done = f.slots.every((u, k) => !u || S.exported.has(S.uid + "/" + k));
+  return { tone: done ? "ok" : "warn", title: "Recording saved", sub: (done ? "exported and checked" : "not exported yet") + next, subTone: done ? "" : "warn" };
+}
 
 function boardSection(st) {
-  let h = STATE_SAYS[st.state] ? "<div class='says'>" + STATE_SAYS[st.state] + "</div>" : "";
-  if (st.fault) h += row("Fault", FAULTS[st.fault] || "code " + st.fault, "bad");
-  // anything wrong goes in one place; "OK" when there's nothing
   const issues = [];
   if (S.flash) {
     if (S.flash.id !== 0xC84016) issues.push("flash chip not recognised (ID " + S.flash.id.toString(16) + ")");
@@ -567,14 +589,13 @@ function boardSection(st) {
     if ((st.reset_flags >>> 29) & 1) issues.push("restarted by the watchdog");
     if (st.spi_timeouts) issues.push(st.spi_timeouts + " flash bus timeouts");
     if (st.adc_timeouts) issues.push(st.adc_timeouts + " voltage-reading timeouts");
-    if (st.false_starts) issues.push(st.false_starts + " false start" + (st.false_starts > 1 ? "s" : "") + " erased this power-up");
+    if (st.false_starts) issues.push(st.false_starts + " false start" + (st.false_starts > 1 ? "s" : "") + " erased");
   }
-  h += row("Health", issues.length ? issues.join("; ") : "OK", issues.length ? "warn" : "ok");
   const ax = axes();
-  h += "<div class='row' title='rocket x, y, z = chip " + ax.join(", ") + "'><span>Mounting</span><span>nose along chip " + minus(ax[2]) + "</span></div>";
-  h += "<div class='foot'>" + (st.fw_size ? "Firmware v" + st.fw_version + " \u00B7 " + hex8(st.fw_crc) : "Firmware: old build") +
-    "<br>" + (S.link ? esc(S.link.version) + " \u00B7 " : "") + "SWD " + (S.khz >= 1000 ? S.khz / 1000 + " MHz" : S.khz + " kHz") + "</div>";
-  return h;
+  return row("Health", issues.length ? issues.join("; ") : "OK", issues.length ? "warn" : "ok") +
+    "<div class='row' title='rocket x, y, z = chip " + ax.join(", ") + "'><span>Mounting</span><span>nose along chip " + minus(ax[2]) + "</span></div>" +
+    row("Firmware", st.fw_size ? "v" + st.fw_version + " <span class='mono muted'>" + hex8(st.fw_crc) + "</span>" : "old build", st.fw_size ? "" : "warn") +
+    row("Link", (S.link ? esc(S.link.version.replace(/^fake /, "fake ")) + ", " : "") + (S.khz >= 1000 ? S.khz / 1000 + " MHz" : S.khz + " kHz"));
 }
 
 function recordingSection(st) {
@@ -584,9 +605,8 @@ function recordingSection(st) {
       return row("Slot " + (k + 1), u ? (done ? "saved, exported" : "saved, not exported") : "empty", u ? (done ? "ok" : "warn") : "muted"); }).join("");
   }
   const r = fl.rec;
-  if (!fl.slots[0]) return row("Flash", "empty", "muted");
-  if (!r || r.unreadable) return row("Flash", "not a TinyFC recording", "warn");
-  const done = S.exported.has(S.uid + "/0");
+  if (!fl.slots[0]) return "";
+  if (!r || r.unreadable) return row("Contents", "not a TinyFC recording", "warn");
   let h = row("Flight", "#" + r.flight);
   h += row("Started by", (SOURCES[r.source] || "source " + r.source) + (r.resumed ? ", resumed after a reset" : ""), r.resumed ? "warn" : "");
   if (r.seconds !== undefined) h += row("Length", r.seconds.toFixed(1) + " s" + (r.source === 3 ? "" : " from launch"));
@@ -597,7 +617,6 @@ function recordingSection(st) {
   if (r.peakG !== undefined) h += row("Peak", r.peakG >= 31.5 ? "32 g or more (sensor limit)" : r.peakG.toFixed(1) + " g on one axis");
   if (r.source !== 3) h += row("Battery at launch", mv(r.battMv));
   if (r.dropped) h += row("Dropped pages", r.dropped, "warn");
-  h += row("Exported", done ? "yes, checked" : "not yet", done ? "ok" : "warn");
   return h + fill(r.pages * 256, total);
 }
 
@@ -619,10 +638,17 @@ function render() {
   if (st) { $("state").textContent = STATE_NAMES[st.state] || st.state; $("state").className = STATE_CLASS[st.state] || ""; }
   $("err").textContent = S.error || "";
 
-  // side: the board, then the recording on its flash
-  $("status").innerHTML = st ? boardSection(st) : linked ? "<div class='help'>Looking for a TinyFC on the SWD wires...</div>" :
-    "<div class='help'>No board connected. Plug the ST-Link into this computer or phone (USB OTG), wire it to the board's SWD pads, and press Connect.</div>";
-  const f = st && S.flash ? recordingSection(st) : "";
+  // side: the status block, the recording on the flash, the board
+  const hb = hero(st);
+  $("hero").dataset.tone = hb.tone;
+  $("heroText").textContent = hb.title;
+  $("heroSub").textContent = hb.sub || "";
+  $("heroSub").className = hb.subTone || "";
+  $("heroBar").hidden = hb.pct === undefined;
+  if (hb.pct !== undefined) $("heroBar").firstChild.style.width = hb.pct + "%";
+  $("status").innerHTML = st ? boardSection(st) : "";
+  $("boardBox").hidden = !st;
+  const f = st && S.flash && ![RECORDING, FINISHING].includes(st.state) ? recordingSection(st) : "";
   $("flash").innerHTML = f;
   $("flashBox").hidden = !f;
   renderLive();
@@ -643,7 +669,6 @@ function render() {
   $("renameForm").hidden = !S.renaming;
   $("disconnect").disabled = !!(S.busy || S.wantDisconnect);
   $("disconnect").textContent = S.wantDisconnect ? "Disconnecting..." : "Disconnect";
-  $("progress").textContent = S.busy ? (S.progress || S.busy + "...") : S.queued ? S.queued + " next" : "";
   $("confirm").hidden = !S.confirm;
   if (S.confirm) $("confirmText").innerHTML = S.confirm.text;
 }
@@ -697,6 +722,10 @@ $("confirmGo").onclick = () => {
   if ($("confirmInput").value.trim() !== "ERASE") { say("erase not started: type ERASE exactly", "warn"); return; }
   const uid = S.confirm.uid; S.confirm = null;
   queue("erase", () => doErase(uid));
+};
+$("logMore").onclick = () => {
+  const all = $("log").classList.toggle("all");
+  $("logMore").textContent = all ? "Show fewer" : "Show all " + $("log").childNodes.length;
 };
 $("confirmCancel").onclick = () => { S.confirm = null; say("erase cancelled"); render(); };
 $("confirmInput").onkeydown = e => { if (e.key === "Enter") $("confirmGo").click(); if (e.key === "Escape") $("confirmCancel").click(); };

@@ -77,21 +77,43 @@ input[type=text] { font: 14px "Geist Mono", ui-monospace, monospace; padding: 6p
 
 /* side column: what the board says, the flash, the last export, the activity log */
 #side { width: 340px; flex: none; overflow-y: auto; background: var(--card); border-left: 1px solid var(--line); padding: 4px 16px 16px; }
-#side h2 { font: 500 13px Roboto, system-ui, sans-serif; color: var(--soft); margin: 16px 0 6px; }
-.row { display: flex; justify-content: space-between; gap: 14px; padding: 4px 0; border-bottom: 1px solid var(--line); }
+#side { padding-top: 0; }
+#side h2 { font: 500 11px Roboto, system-ui, sans-serif; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted); margin: 22px 0 4px; }
+.row { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.row:last-child { border-bottom: 0; }
 .row > span:first-child { color: var(--muted); white-space: nowrap; }
-.row > span:last-child { text-align: right; overflow-wrap: anywhere; }
+.row > span:last-child { text-align: right; overflow-wrap: anywhere; color: var(--text); }
+.row > span.ok { color: var(--ok); } .row > span.warn { color: var(--warn); } .row > span.bad { color: var(--bad); } .row > span.muted { color: var(--muted); }
+.mono { font-family: "Geist Mono", ui-monospace, monospace; font-size: 12px; }
+
+/* the status block: what's happening, at a glance */
+#hero { margin: 0 -16px; padding: 18px 16px 16px; border-bottom: 1px solid var(--line); }
+#heroTitle { display: flex; align-items: center; gap: 9px; font: 500 18px Roboto, system-ui, sans-serif; color: var(--strong); }
+#heroDot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
+#hero[data-tone=ok] #heroDot { background: var(--ok); }
+#hero[data-tone=busy] #heroDot { background: var(--accent); }
+#hero[data-tone=rec] #heroDot { background: #e53935; animation: pulse 1.2s ease-in-out infinite; }
+#hero[data-tone=warn] #heroDot { background: var(--warn); }
+#hero[data-tone=bad] #heroDot { background: var(--bad); }
+@keyframes pulse { 50% { opacity: 0.35; } }
+#heroSub { margin: 5px 0 0 18px; color: var(--soft); line-height: 1.45; font-variant-numeric: tabular-nums; }
+#heroSub.warn { color: var(--warn); } #heroSub.bad { color: var(--bad); }
+#heroBar { margin: 12px 0 0 18px; height: 4px; border-radius: 2px; background: var(--raised2); overflow: hidden; }
+#heroBar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width 0.4s linear; }
+#hero[data-tone=rec] #heroBar i { background: #e53935; }
 .help { color: var(--muted); font-size: 12px; padding: 3px 0 5px; line-height: 1.4; }
 .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); } .muted { color: var(--muted); }
 pre { font: 12px/1.5 "Geist Mono", ui-monospace, monospace; background: var(--raised); padding: 10px; border-radius: 4px; white-space: pre-wrap; margin: 6px 0; }
 .sum button { margin-bottom: 6px; }
-#log { font: 12px/1.5 "Geist Mono", ui-monospace, monospace; color: var(--soft); }
-#log div { padding: 1px 0; }
+#log { font-size: 12px; line-height: 1.45; color: var(--soft); }
+#log div { display: flex; gap: 10px; padding: 3px 0; }
+#log time { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+#log div.ok { color: var(--soft); } #log div.warn { color: var(--warn); } #log div.bad { color: var(--bad); }
+#log div:nth-child(n+7) { display: none; } #log.all div { display: flex; }
+button.more { padding: 4px 0; margin-top: 2px; font-size: 12px; color: var(--accent-text); }
+button.more:hover:not(:disabled) { background: none; border-color: transparent; color: var(--accent-text); text-decoration: underline; }
 #err { color: var(--bad); margin-top: 10px; }
-.says { padding: 2px 0 8px; line-height: 1.45; color: var(--text); }
-.says.warn { color: var(--warn); }
-.foot { margin-top: 10px; font: 11px/1.6 "Geist Mono", ui-monospace, monospace; color: var(--muted); }
-.fill { display: flex; align-items: center; gap: 10px; margin-top: 10px; font: 11px "Geist Mono", ui-monospace, monospace; color: var(--muted); }
+.fill { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .fill > div { flex: 1; height: 4px; border-radius: 2px; background: var(--raised2); overflow: hidden; }
 .fill i { display: block; height: 100%; background: var(--accent); }
 
@@ -99,7 +121,7 @@ pre { font: 12px/1.5 "Geist Mono", ui-monospace, monospace; background: var(--ra
 #controls { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 8px 14px; background: var(--card); border-top: 1px solid var(--line); flex: none; }
 #controls .group { display: flex; gap: 6px; align-items: center; }
 #controls .sep { width: 1px; height: 22px; background: var(--line); flex: none; }
-#progress { flex: 1; min-width: 0; font: 12px "Geist Mono", ui-monospace, monospace; color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; }
+.spacer { flex: 1; }
 .ico { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 28px; padding: 0; }
 .ico svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
@@ -128,6 +150,5 @@ pre { font: 12px/1.5 "Geist Mono", ui-monospace, monospace; background: var(--ra
   #viewBar { margin: 0 0 0 auto; }
   #uid { word-break: break-all; }
   #controls { position: sticky; bottom: 0; overflow-x: auto; z-index: 5; }
-  #progress { display: none; }
   .panel { left: 10px; right: 10px; width: auto; bottom: 60px; }
 }
