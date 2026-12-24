@@ -213,6 +213,7 @@ async function readFlashInfo() {
   for (let k = 0; k < layout()[0]; k++) slots.push(await slotUsed(k));
   S.flash = { id: h.r_value, sr: h.flash_sr12, slots, rec: null };
   if (v4() && slots[0]) S.flash.rec = await peekRecording(0, layout()[1]);
+  restoreSummary();
 }
 
 // What the recording on the flash is, from a few small reads instead of an export: page 0 (the header page: what
@@ -298,7 +299,9 @@ async function doExport() {
     saveFile(stem + ".zip", zip, "application/zip");
     S.partial.delete(key);
     say("download started: " + stem + ".zip, " + (zip.size / 1048576).toFixed(1) + " MB (check it's in Downloads before erasing)", "ok");
-    showSummary(k + 1, sum, stem);
+    S.summary = { uid: S.uid, stem, lines: sum.lines, ok: sum.ok, bench: !!sum.bench,
+      flight: S.flash && S.flash.rec ? S.flash.rec.flight : null, pages: S.flash && S.flash.rec ? S.flash.rec.pages : null };
+    saveSummary(S.summary);
     if (sum.ok) S.exported.add(key);
     else say("slot " + (k + 1) + ": the recording has problems (see the summary)", "warn");
   }
@@ -327,6 +330,7 @@ async function doErase(uidAtConfirm) {
     say("blank check: " + (good ? "all blank" : h.r_value + " bytes not erased"), good ? "ok" : "bad");
     if (good) say("ready to fly: unplug, then connect the battery", "ok");
     for (const key of [...S.exported]) if (key.startsWith(S.uid)) S.exported.delete(key);
+    forgetSummary(S.uid); S.summary = null;
     for (const key of [...S.partial.keys()]) if (key.startsWith(S.uid)) S.partial.delete(key);
   }
   await readFlashInfo();
@@ -554,11 +558,46 @@ function say(msg, cls) {
 function row(label, value, cls) { return "<div class='row'><span>" + label + "</span><span class='" + (cls || "") + "'>" + value + "</span></div>"; }
 function esc(s) { return String(s).replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]); }
 
-function showSummary(slot, sum, stem) {
-  const d = document.createElement("div"); d.className = "sum";
-  d.innerHTML = "<div class='help'>" + esc(stem) + ".zip" + (sum.bench ? ", bench recording" : "") + "</div><pre>" + esc(sum.lines.join("\n")) + "</pre>";
-  $("summaries").prepend(d);
-  $("sumBox").hidden = false;
+// ---- the flight summary: kept in this browser per board, and shown while that same recording is on the board
+// (same flight number and length), so it's there after the app is closed and opened again
+const SUM_KEY = "tinyfc-summaries";
+function savedSummaries() { try { return JSON.parse(localStorage.getItem(SUM_KEY)) || {}; } catch (_) { return {}; } }
+function saveSummary(x) { const all = savedSummaries(); all[x.uid] = x; try { localStorage.setItem(SUM_KEY, JSON.stringify(all)); } catch (_) {} }
+function forgetSummary(uid) { const all = savedSummaries(); delete all[uid]; try { localStorage.setItem(SUM_KEY, JSON.stringify(all)); } catch (_) {} }
+// after the flash is read: bring back this board's summary if the recording on it is still the one exported
+function restoreSummary() {
+  const r = S.flash && S.flash.rec, x = savedSummaries()[S.uid];
+  if (!r || !x || x.flight !== r.flight || x.pages !== r.pages) { if (S.summary && S.summary.uid !== S.uid) S.summary = null; return; }
+  S.summary = x;
+  if (x.ok) S.exported.add(S.uid + "/0");
+}
+
+// a summary line "Label       value" -> a tile: the leading number (with its unit) large, the rest underneath
+const UNITS = { "deg/s": "\u00B0/s" };
+function tile(line) {
+  const m = /^([A-Z][a-z]+(?: [a-z]+)?)\s{2,}(.*)$/.exec(line);
+  if (!m) return null;
+  const [, label, value] = m;
+  if (label === "Board") return null;                      // shown underneath instead
+  const v = /^(>?[\d.]+(?:-[\d.]+)?)\s?(m\/s|deg\/s|m|g|s|V)\b\s*(.*)$/.exec(value) || /^(OK)\b\s*(.*)$/.exec(value);
+  const warn = label === "Reset" || (label === "Log" && !/^OK\b/.test(value));
+  let big = "", det = value;
+  if (v && !warn) {
+    big = esc(v[1]) + (v.length > 3 ? "<small>" + esc(UNITS[v[2]] || v[2]) + "</small>" : "");
+    det = (v.length > 3 ? v[3] : v[2]).replace(/^,\s*/, "").replace(/^\((.*)\)$/, "$1");
+  }
+  const wide = !big || det.length > 34;
+  return "<div class='tile" + (wide ? " wide" : "") + (warn ? " warn" : "") + "'><div class='lab'>" + esc(label) + "</div>" +
+    (big ? "<div class='big'>" + big + "</div>" : "") + (det ? "<div class='det'>" + esc(det) + "</div>" : "") + "</div>";
+}
+function summarySection() {
+  const x = S.summary;
+  if (!x || x.uid !== S.uid) return "";
+  const head = x.lines.filter(l => !tile(l) && !/^Board\s/.test(l));
+  const board = x.lines.find(l => /^Board\s/.test(l));
+  return (head.length ? "<div class='sumhead'>" + head.map(esc).join("<br>") + "</div>" : "") +
+    "<div class='tiles'>" + x.lines.map(tile).filter(Boolean).join("") + "</div>" +
+    "<div class='sumfoot'>" + esc(x.stem) + ".zip" + (board ? " \u00B7 " + esc(board.replace(/^Board\s+/, "")) : "") + "</div>";
 }
 
 // one readout cell: value, unit, and the marker's place on its bar (lo..hi)
@@ -719,9 +758,11 @@ function render() {
   if (hb.pct !== undefined) $("heroBar").firstChild.style.width = hb.pct + "%";
   $("status").innerHTML = st ? boardSection(st) : "";
   $("boardBox").hidden = !st;
-  $("boardEmpty").hidden = !!st;
   $("logEmpty").hidden = !$("logBox").hidden;
   const f = st && S.flash && ![RECORDING, FINISHING].includes(st.state) ? recordingSection(st) : "";
+  const sm = f ? summarySection() : "";
+  $("summaries").innerHTML = sm;
+  $("sumBox").hidden = !sm;
   $("flash").innerHTML = f;
   $("flashBox").hidden = !f;
   renderLive();

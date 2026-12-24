@@ -107,7 +107,17 @@ input[type=text] { font: 14px "Geist Mono", ui-monospace, monospace; padding: 6p
 .help { color: var(--muted); font-size: 12px; padding: 3px 0 5px; line-height: 1.4; }
 .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); } .muted { color: var(--muted); }
 pre { font: 12px/1.5 "Geist Mono", ui-monospace, monospace; background: var(--raised); padding: 10px; border-radius: 4px; white-space: pre-wrap; margin: 6px 0; }
-.sum button { margin-bottom: 6px; }
+/* the flight summary: the key numbers as tiles, two to a row */
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px; }
+.tile { background: var(--raised); border-radius: 6px; padding: 9px 11px 10px; min-width: 0; }
+.tile.wide { grid-column: 1 / -1; }
+.tile .lab { font-size: 11px; color: var(--muted); }
+.tile .big { font: 600 19px "Geist Mono", ui-monospace, monospace; color: var(--strong); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile .big small { font: 400 12px Roboto, system-ui, sans-serif; color: var(--soft); margin-left: 3px; }
+.tile .det { font-size: 11px; color: var(--soft); margin-top: 3px; line-height: 1.35; }
+.tile.warn .big, .tile.warn .det { color: var(--warn); }
+.sumhead { font-size: 13px; color: var(--text); margin-top: 2px; }
+.sumfoot { font-size: 11px; color: var(--muted); margin-top: 8px; overflow-wrap: anywhere; }
 #log { font-size: 12px; line-height: 1.45; color: var(--soft); }
 #log div { display: flex; gap: 10px; padding: 3px 0; }
 #log time { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -235,9 +245,9 @@ input[type=text] { font-size: 16px; }          /* 16 px: phones don't zoom into 
   #stage { flex: 1; height: auto; min-height: 0; }
   #side { border-top: 0; padding-top: env(safe-area-inset-top); }
   #side > * { display: none; }
-  #app[data-tab=rec] #side > .t-rec, #app[data-tab=board] #side > .t-board, #app[data-tab=log] #side > .t-log { display: block; }
+  #app[data-tab=board] #side > .t-board, #app[data-tab=log] #side > .t-log { display: block; }
   #side .empty { padding: 40px 8px; text-align: center; color: var(--muted); line-height: 1.5; }
-  #app[data-tab=board] #boardBox h2, #app[data-tab=log] #logBox h2 { margin-top: 18px; }
+  #app[data-tab=log] #logBox h2 { margin-top: 18px; }
   #log div:nth-child(n+7) { display: flex; }   /* the Log tab has room for all of it */
   #logMore { display: none !important; }
 
