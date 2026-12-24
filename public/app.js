@@ -288,14 +288,17 @@ async function doExport() {
     }
     const data = buf.subarray(0, got);
     const stem = stamp + "_" + name.replace(/[^A-Za-z0-9_-]/g, "_") + "_slot" + (k + 1);
-    S.progress = "slot " + (k + 1) + ": summarising";
-    const sum = TinyDecode.slotSummary(data, stamp, k + 1, boardName());
-    // only the .bin downloads by itself: a second automatic download makes Chrome ask "download multiple
-    // files?", and if that's missed nothing is saved. The summary has its own Save button.
-    saveFile(stem + ".bin", data, "application/octet-stream");
+    // one .zip: the .bin (the raw backup), the summary, the CSVs and a Burnout flight folder (decode.js). One
+    // download, because a second automatic one makes Chrome ask "download multiple files?", and if that's missed
+    // nothing is saved.
+    S.progress = "slot " + (k + 1) + ": making the CSVs"; render(); await sleep(0);
+    const notes = mountSource() === "default" ? ["The mounting wasn't set on the board, so the sled's (+y,-z,-x) was assumed."] : [];
+    const { files, sum } = TinyDecode.exportFiles(data, stem, stamp, k + 1, boardName(), axes(), notes);
+    const zip = await TinyZip.make(files, (i, n) => { S.progress = "slot " + (k + 1) + ": packing " + i + " of " + n; render(); });
+    saveFile(stem + ".zip", zip, "application/zip");
     S.partial.delete(key);
-    say("download started: " + stem + ".bin (check it's in Downloads before erasing)", "ok");
-    showSummary(k + 1, sum, stem + "_summary.txt");
+    say("download started: " + stem + ".zip, " + (zip.size / 1048576).toFixed(1) + " MB (check it's in Downloads before erasing)", "ok");
+    showSummary(k + 1, sum, stem);
     if (sum.ok) S.exported.add(key);
     else say("slot " + (k + 1) + ": the recording has problems (see the summary)", "warn");
   }
@@ -505,7 +508,7 @@ function timestamp() {
   return "" + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + "_" + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
 }
 function saveFile(name, data, type) {
-  const url = URL.createObjectURL(new Blob([data], { type }));
+  const url = URL.createObjectURL(data instanceof Blob ? data : new Blob([data], { type }));
   const a = document.createElement("a"); a.href = url; a.download = name;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
@@ -548,11 +551,9 @@ function say(msg, cls) {
 function row(label, value, cls) { return "<div class='row'><span>" + label + "</span><span class='" + (cls || "") + "'>" + value + "</span></div>"; }
 function esc(s) { return String(s).replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]); }
 
-function showSummary(slot, sum, fileName) {
+function showSummary(slot, sum, stem) {
   const d = document.createElement("div"); d.className = "sum";
-  d.innerHTML = "<div class='help'>" + esc(fileName.replace("_summary.txt", ".bin")) + (sum.bench ? ", bench recording" : "") +
-    "</div><pre>" + esc(sum.lines.join("\n")) + "</pre><button>Save summary</button>";
-  d.querySelector("button").onclick = () => saveFile(fileName, sum.text.replace(/\n/g, "\r\n"), "text/plain");
+  d.innerHTML = "<div class='help'>" + esc(stem) + ".zip" + (sum.bench ? ", bench recording" : "") + "</div><pre>" + esc(sum.lines.join("\n")) + "</pre>";
   $("summaries").prepend(d);
   $("sumBox").hidden = false;
 }
@@ -770,7 +771,7 @@ $("erase").onclick = () => {
   const unsaved = (S.flash ? S.flash.slots : []).map((u, k) => u && !S.exported.has(S.uid + "/" + k) ? k + 1 : 0).filter(Boolean);
   S.confirm = { uid: S.uid, text: "Everything on " + esc(boardName() || "this board") + "'s flash will be gone. " +
     (unsaved.length ? "<span class='bad'>" + (S.flash.slots.length === 1 ? "The recording" : "Slot " + unsaved.join(" and ")) +
-      " hasn't been exported.</span>" : "Check the exported .bin is in your Downloads first.") + " Type ERASE to go ahead." };
+      " hasn't been exported.</span>" : "Check the exported .zip is in your Downloads first.") + " Type ERASE to go ahead." };
   $("confirmInput").value = "";
   render();
   $("confirmInput").focus();

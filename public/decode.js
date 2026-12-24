@@ -35,7 +35,7 @@
     const type = b[off + 3], flight = dv.getUint16(off + 4, true), seq = dv.getUint32(off + 6, true);
     const used = dv.getUint16(off + 10, true), crc = dv.getUint16(off + 14, true);
     const crc_ok = crc16(b.subarray(off + HDR, off + PAGE), crc16(b.subarray(off, off + 14), 0xFFFF)) === crc;
-    const hdr = { type, flight, seq, used, crc_ok }, recs = [];
+    const hdr = { type, flight, seq, used, crc_ok, flags: dv.getUint16(off + 12, true), offset: off }, recs = [];
     const p = off + HDR;
     if (crc_ok && type === 1) hdr.info = parseHeader(dv, p, used);
     if (crc_ok && type === 3) hdr.info = parseEnd(dv, p, used);
@@ -54,11 +54,13 @@
       } else if (t === 2) {
         const t_us = dv.getUint32(p + i + 1, true);
         const pr = b[p + i + 5] | b[p + i + 6] << 8 | b[p + i + 7] << 16;
-        recs.push(["baro", t_us, pr]); i += 11;
+        let tr = b[p + i + 8] | b[p + i + 9] << 8 | b[p + i + 10] << 16; if (tr & 0x800000) tr -= 1 << 24;
+        recs.push(["baro", t_us, pr, tr]); i += 11;
       } else if (t === 3) {
-        recs.push(["status", dv.getUint32(p + i + 1, true), dv.getUint16(p + i + 5, true)]); i += 16;
+        recs.push(["status", dv.getUint32(p + i + 1, true), dv.getUint16(p + i + 5, true), dv.getUint16(p + i + 7, true),
+          dv.getUint16(p + i + 9, true), dv.getUint16(p + i + 11, true), dv.getUint16(p + i + 13, true)]); i += 16;
       } else if (t === 4) {
-        recs.push(["event", dv.getUint32(p + i + 1, true), b[p + i + 5]]); i += 8;
+        recs.push(["event", dv.getUint32(p + i + 1, true), b[p + i + 5], dv.getUint16(p + i + 6, true)]); i += 8;
       } else throw new Error("unknown record type " + t + " at payload offset " + i);
     }
     return { hdr, recs };
@@ -251,6 +253,96 @@
     return { text: out.join("\n"), ok, lines, bench, problems };
   }
 
-  const api = { decode, flightSummary, slotSummary };
+  // ---- files, exactly as decode_log.py's write_csvs() and write_burnout() write them (tinyfc.py's layout)
+
+  // Python's "%.<d>f": the exact value of the double, rounded half to even, and a minus sign kept on -0.
+  // toFixed() rounds exact ties up instead; ties happen (a pressure ending in .0625 Pa at 3 decimals), so
+  // they're redone digit by digit from the exact decimal expansion.
+  function pyFixed(x, d) {
+    if (Object.is(x, -0)) return "-" + (0).toFixed(d);
+    const y = Math.abs(x) * 10 ** d;
+    if (y - Math.floor(y) !== 0.5) return x.toFixed(d);
+    const exact = Math.abs(x).toFixed(100), dot = exact.indexOf(".");      // every digit of this double
+    const keep = exact.slice(0, dot + 1 + d), rest = exact.slice(dot + 1 + d);
+    const cmp = rest[0] > "5" ? 1 : rest[0] < "5" ? -1 : /[1-9]/.test(rest.slice(1)) ? 1 : 0;
+    const digits = keep.replace(".", ""), last = +digits[digits.length - 1];
+    let n = BigInt(digits);
+    if (cmp > 0 || (cmp === 0 && last % 2 === 1)) n += 1n;
+    let t = n.toString().padStart(d + 1, "0");
+    t = d ? t.slice(0, t.length - d) + "." + t.slice(t.length - d) : t;
+    return (x < 0 ? "-" : "") + t;
+  }
+  // Python's str() of a float (shortest round trip, like JS, but "4.0" not "4")
+  const pyFloat = x => Number.isInteger(x) ? x.toFixed(1) : String(x);
+  const CRLF = "\r\n";                          // Python's csv module ends lines this way
+  const EVENT_NAMES = { 1: "launch_trigger", 2: "end", 3: "bench_trigger", 4: "resumed" };
+  const PAGE_TYPES = { 1: "header", 2: "data", 3: "end" };
+
+  function csvFiles(f) {
+    const out = {};
+    let L = ["t_s,ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps,ax,ay,az,gx,gy,gz"];
+    for (const [t, s] of imuTimeline(f))
+      L.push(pyFixed(t, 6) + "," + s.slice(0, 3).map(v => pyFixed(v * ACC_G_PER_LSB, 5)).join(",") + "," +
+             s.slice(3).map(v => pyFixed(v * GYR_DPS_PER_LSB, 3)).join(",") + "," + s.join(","));
+    out["imu.csv"] = L.join(CRLF) + CRLF;
+    let uw = unwrap(); L = ["t_s,pressure_pa,temp_c,p_raw,t_raw"];
+    for (const r of f.records) if (r[0] === "baro")
+      L.push(pyFixed(uw(r[1]), 6) + "," + pyFixed(r[2] / 64, 3) + "," + pyFixed(r[3] / 65536, 4) + "," + r[2] + "," + r[3]);
+    out["baro.csv"] = L.join(CRLF) + CRLF;
+    uw = unwrap(); L = ["t_s,batt_v,vdda_v,imu_overruns,dropped_pages,flags"];
+    for (const r of f.records) if (r[0] === "status")
+      L.push(pyFixed(uw(r[1]), 6) + "," + pyFloat(r[2] / 1000) + "," + pyFloat(r[3] / 1000) + "," + r[4] + "," + r[5] + "," + r[6]);
+    out["status.csv"] = L.join(CRLF) + CRLF;
+    uw = unwrap(); L = ["t_s,code,name,arg"];
+    for (const r of f.records) if (r[0] === "event") L.push(pyFixed(uw(r[1]), 6) + "," + r[2] + "," + (EVENT_NAMES[r[2]] || "?") + "," + r[3]);
+    out["events.csv"] = L.join(CRLF) + CRLF;
+    L = ["offset,seq,type,flags,used,crc_ok"];
+    for (const p of f.pages) L.push("0x" + hex6(p.offset) + "," + p.seq + "," + (PAGE_TYPES[p.type] || p.type) + "," + p.flags + "," + p.used + "," + (p.crc_ok ? "True" : "False"));
+    out["pages.csv"] = L.join(CRLF) + CRLF;
+    return out;
+  }
+
+  // a Burnout (rocket-data-visualizer) flight folder: IMU in the rocket frame (+z to the nose), m/s2 and rad/s
+  const G = 9.80665;
+  const COSMIC_CARGO = { diameter_mm: 24.8, length_mm: 424, nose_mm: 73, payload_mm: 81, coupler_mm: 10,
+    fins: 3, fin_root_mm: 70, fin_tip_mm: 35, fin_span_mm: 45, fin_sweep_mm: 35 };
+  function burnoutFiles(f, axes, id, title, notes) {
+    const m = axes.map(a => [a[0] === "-" ? -1 : 1, "xyz".indexOf(a[a.length - 1])]);
+    const ka = ACC_G_PER_LSB * G, kg = GYR_DPS_PER_LSB * Math.PI / 180, out = {};
+    let L = ["t_s,ax,ay,az,gx,gy,gz"];
+    for (const [t, s] of imuTimeline(f))
+      // (sg * raw || 0): in Python that product is an integer, so a negated 0 stays 0, never -0
+      L.push(pyFixed(t, 6) + "," + m.map(([sg, i]) => pyFixed((sg * s[i] || 0) * ka, 4)).join(",") + "," + m.map(([sg, i]) => pyFixed((sg * s[3 + i] || 0) * kg, 5)).join(","));
+    out["imu.csv"] = L.join("\n") + "\n";
+    let uw = unwrap(); L = ["t_s,pressure_pa,temp_c"];
+    for (const r of f.records) if (r[0] === "baro") L.push(pyFixed(uw(r[1]), 6) + "," + pyFixed(r[2] / 64, 3) + "," + pyFixed(r[3] / 65536, 3));
+    out["baro.csv"] = L.join("\n") + "\n";
+    uw = unwrap(); L = ["t_s,event,value,gate_driven"];
+    for (const r of f.records) if (r[0] === "event") { const t = uw(r[1]); if (r[2] === 1 || r[2] === 3) L.push(pyFixed(t, 6) + ",launch,,"); }
+    out["events.csv"] = L.join("\n") + "\n";
+    out["meta.json"] = JSON.stringify({ id, title,
+      subtitle: "TinyFC Rev A logger: IMU ~935 Hz (+/-32 g, +/-4000 dps), barometer 100 Hz",
+      rocket: COSMIC_CARGO,
+      notes: ["IMU axes mapped to the rocket frame as x,y,z = " + axes.join(",") + " (chip axes).",
+              "About 0.5 s of data from before the start is kept."].concat(notes || []) }, null, 2);
+    return out;
+  }
+
+  // everything Export saves for one slot, as [path, text or bytes]: the .bin, the summary, <stem>_csv/ and
+  // <stem>_burnout/ (one set per flight number; more than one only if pages are corrupted)
+  function exportFiles(bytes, stem, stamp, slot, boardName, axes, notes) {
+    const { flights } = decode(bytes), sum = slotSummary(bytes, stamp, slot, boardName), files = [];
+    files.push([stem + ".bin", bytes], [stem + "_summary.txt", sum.text.replace(/\n/g, "\r\n")]);
+    for (const [num, f] of [...flights.entries()].sort((a, b) => a[0] - b[0])) {
+      const st = stem + (flights.size === 1 ? "" : "_flight" + num);
+      for (const [n, t] of Object.entries(csvFiles(f))) files.push([st + "_csv/" + n, t]);
+      const bid = st + "_burnout";
+      for (const [n, t] of Object.entries(burnoutFiles(f, axes, bid, "TinyFC " + (boardName || "unnamed board") + ", " + stamp + ", slot " + slot, notes)))
+        files.push([bid + "/" + n, t]);
+    }
+    return { files, sum };
+  }
+
+  const api = { decode, flightSummary, slotSummary, csvFiles, burnoutFiles, exportFiles, pyFixed };
   if (typeof module !== "undefined") module.exports = api; else root.TinyDecode = api;
 })(this);
