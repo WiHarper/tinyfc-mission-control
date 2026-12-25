@@ -1,6 +1,6 @@
 {
-  "name": "TinyFC Mission Control",
-  "short_name": "TinyFC",
+  "name": "Mission Control",
+  "short_name": "Mission Control",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

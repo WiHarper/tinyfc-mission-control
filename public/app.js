@@ -1,4 +1,4 @@
-// TinyFC Mission Control (web): status, live readings, export, erase, bench recordings, axis setup and the board's
+// Mission Control (web): status, live readings, export, erase, bench recordings, axis setup and the board's
 // name, for a TinyFC logger (firmware v3 to v7) through an ST-Link, over the SWD mailbox (mailbox.h).
 "use strict";
 const { u32, hex8 } = StLink;
@@ -782,7 +782,7 @@ const STATE_CLASS = { [ARMED]: "wait", [RECORDING]: "rec", [FINISHING]: "rec", [
 function render() {
   const st = S.st, linked = !!S.link;
   // overlay: name, state, ID
-  $("name").textContent = !linked ? "TinyFC Mission Control" : !S.uid ? "No board found" : (boardName() || "Unnamed board");
+  $("name").textContent = !linked ? "Mission Control" : !S.uid ? "No board found" : (boardName() || "Unnamed board");
   $("uid").textContent = S.uid ? "ID " + S.uid : linked ? S.link.version + ": no answer from a board yet" : "Connect an ST-Link with a TinyFC on it";
   $("state").hidden = !st;
   if (st) { $("state").textContent = STATE_NAMES[st.state] || st.state; $("state").className = STATE_CLASS[st.state] || ""; }
