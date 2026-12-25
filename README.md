@@ -40,7 +40,7 @@ py dev/serve.py
 ```
 
 then open http://127.0.0.1:8765/ and, in the browser console, run `useDevice({productId: 0x374b})`. That connects to
-a simulated TinyFC on firmware v4 that rocks slowly back and forth, so the 3D view moves. Every 7th block it sends is
+a simulated TinyFC on firmware v7 that rocks slowly back and forth, so the 3D view moves. Every 7th block it sends is
 corrupted on purpose, to exercise the retries. To have something to export, save a real recording as
 `dev/sample.bin` (it's ignored by git).
 

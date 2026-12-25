@@ -3,7 +3,7 @@
     py dev/serve.py            then open http://127.0.0.1:8765/
 
 The page is public/ as deployed, except that index.html also loads dev/fake.js, which stands in for the ST-Link
-and a TinyFC on firmware v4 (rocking slowly, so the 3D view moves). Put an exported recording at dev/sample.bin to
+and a TinyFC on firmware v7 (rocking slowly, so the 3D view moves). Put an exported recording at dev/sample.bin to
 have something to export; without one the simulated flash is blank.
 """
 import http.server, os, sys
