@@ -57,7 +57,7 @@
         new Set([0, 1, 2].map(k => (a0 >>> 8 * k) & 3)).size === 3);
       if (key !== 0x4E414D45) status = 3; else if (!ok) status = 2; else setLog("mount", a0 | 0);
     } else status = 1;
-    setMb(28, status); setMb(24, seq);
+    setMb(28, status); setMb(60, cmd); setMb(24, seq);
   }
 
   // a bench recording as the firmware does it: RECORDING for FAKE.recSeconds (120 s like the real one unless a test

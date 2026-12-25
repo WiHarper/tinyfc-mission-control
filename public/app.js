@@ -52,7 +52,7 @@ const WINDOW = 8192, HDR = 64;
 const CMD_INFO = 1, CMD_READ = 2, CMD_BLANK = 3, CMD_ERASE = 4, CMD_TRIGGER = 5, CMD_SET_NAME = 6, CMD_SET_MOUNT = 7;
 const ERASE_KEY = 0xE7A5E000, NAME_KEY = 0x4E414D45;
 const MB_FIELDS = ["magic", "req_seq", "cmd", "arg0", "arg1", "key", "done_seq", "status", "r_addr", "r_len", "r_crc32",
-  "r_value", "batt_mv", "flash_sr12", "busy_ms", "reserved"];
+  "r_value", "batt_mv", "flash_sr12", "busy_ms", "done_cmd"];                     // done_cmd: v7 (0 before)
 const MB_STATUS = { 0: "ok", 1: "bad command", 2: "bad arguments", 3: "refused: wrong key", 4: "refused: not on USB 5 V",
   5: "refused: flash protection bits set", 6: "flash timeout", 7: "flash command failed",
   8: "refused: board busy, or not allowed in this mode" };
@@ -167,7 +167,11 @@ async function request(cmd, arg0 = 0, arg1 = 0, key = 0, want = 0, timeoutMs = 1
   for (;;) {
     h = await hdr();
     if (h.magic !== MB_MAGIC) { S.mbAddr = null; throw new Error("mailbox moved (board reset?)"); }
-    if (h.done_seq === seq) return { h, win: want ? await rd(S.mbAddr + HDR, want) : null };
+    if (h.done_seq === seq) {
+      // v7 says which command it answered: a different one means this isn't our answer (another tool's request)
+      if (h.done_cmd && h.done_cmd !== cmd) throw new Error("the board answered a different request (" + h.done_cmd + ", not " + cmd + ")");
+      return { h, win: want ? await rd(S.mbAddr + HDR, want) : null };
+    }
     if (Date.now() - t0 > timeoutMs) {
       try { await wr(S.mbAddr + 8, 0); await wr(S.mbAddr + 20, 0); } catch (_) {}   // cancel: never let it run later
       throw new Error("board did not answer request " + seq);
@@ -298,7 +302,7 @@ async function doExport() {
       const n = Math.min(WINDOW, stop - base - got);
       const blk = await flashRead(base + got, n);
       buf.set(blk, got); got += n;
-      S.partial.set(key, buf.slice(0, got));
+      S.partial.set(key, buf.subarray(0, got));   // a view, not a copy: kept for a resume
       const rate = (got - start) / 1024 / Math.max((Date.now() - t0) / 1000, 0.1);
       const total = stop - base, left = Math.max(total - got, 0) / 1024 / rate;
       S.progress = "slot " + (k + 1) + ": " + (got >> 10) + " of " + (total >> 10) + " KB (" + Math.floor(100 * got / total) +
