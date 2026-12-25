@@ -51,16 +51,16 @@
     </section>
 
     <aside id="side">
-      <div id="hero" class="t-board">
+      <div id="hero" class="t-board" role="status" aria-live="polite">
         <div id="heroTitle"><span id="heroDot"></span><span id="heroText">Not connected</span></div>
         <div id="heroSub">Plug the ST-Link into this computer or phone (USB OTG), wire it to the board's SWD pads, and press Connect.</div>
         <div id="heroBar" hidden><i></i></div>
       </div>
-      <div id="err" class="t-board"></div>
+      <div id="err" class="t-board" role="alert"></div>
       <section id="flashBox" class="t-board" hidden><h2>Recording</h2><div id="flash"></div></section>
       <section id="sumBox" class="t-board" hidden><h2>Summary</h2><div id="summaries"></div></section>
       <section id="boardBox" class="t-board" hidden><h2>Board</h2><div id="status"></div></section>
-      <section id="logBox" class="t-log" hidden><h2>Activity</h2><div id="log"></div><button class="quiet more" id="logMore" hidden></button></section>
+      <section id="logBox" class="t-log" hidden><h2>Activity</h2><div id="log" role="log" aria-live="polite"></div><button class="quiet more" id="logMore" hidden></button></section>
       <div class="empty t-log" id="logEmpty">Nothing yet.</div>
     </aside>
   </div>
@@ -95,21 +95,21 @@
   </nav>
 </div>
 
-<div class="panel" id="confirm" hidden>
-  <h3>Erase the flash</h3>
+<div class="panel" id="confirm" hidden role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+  <h3 id="confirmTitle">Erase the flash</h3>
   <p id="confirmText"></p>
   <div class="prow">
-    <input type="text" id="confirmInput" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="type ERASE">
+    <input type="text" id="confirmInput" aria-label="Type ERASE to confirm" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="type ERASE">
     <button id="confirmGo" class="danger">Erase</button>
     <button id="confirmCancel" class="quiet">Cancel</button>
   </div>
 </div>
 
-<div class="panel" id="renameForm" hidden>
-  <h3>Name this board</h3>
+<div class="panel" id="renameForm" hidden role="dialog" aria-modal="true" aria-labelledby="renameTitle">
+  <h3 id="renameTitle">Name this board</h3>
   <p class="help">Kept on the board itself (firmware v4), so every phone and computer shows it. Up to 16 characters.</p>
   <div class="prow">
-    <input type="text" id="renameInput" maxlength="16" autocomplete="off" spellcheck="false">
+    <input type="text" id="renameInput" aria-label="Board name" maxlength="16" autocomplete="off" spellcheck="false">
     <button id="renameGo" class="primary">Save</button>
     <button id="renameCancel" class="quiet">Cancel</button>
   </div>

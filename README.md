@@ -9,6 +9,10 @@ exports the recording, erases the flash, starts 120 s bench recordings, sets whi
 rocket and names the board. Export downloads the raw `.bin` and checks every block with a CRC-32; the page also
 decodes it into a short summary.
 
+A browser never says whether a download was saved, so after an export the page says "downloaded: check the .zip is
+in your files", not "saved". A download from an earlier session keeps a red line in the Erase dialog. Erase reads the
+flash again just before it erases, and cancels if the recording changed since the dialog opened.
+
 It works on Android (Chrome, ST-Link on a USB OTG adapter) as well as a desktop, and it can be installed as an app,
 after which it works offline.
 

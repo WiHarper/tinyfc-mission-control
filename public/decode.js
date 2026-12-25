@@ -43,8 +43,13 @@
     return m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
            m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]) === 1;
   }
-  // the mounting the recording was made with (v6+), else the given one, else the sled's
-  function recordingAxes(f, fallback) { return mountAxes((f.header || {}).mount) || fallback || SLED_AXES; }
+  // the mounting the recording was made with (v6+: the header has it; 0 or invalid there means the firmware used the
+  // sled's), else the given one, else the sled's
+  function recordingAxes(f, fallback) {
+    const h = f.header || {};
+    if (h.mount !== undefined) return mountAxes(h.mount) || SLED_AXES;
+    return fallback || SLED_AXES;
+  }
   function parseEnd(dv, o, used) {
     if (used < 36) return {};
     const k = ["pages", "imu_samples", "baro_samples", "dropped_pages", "max_queue", "flash_errors", "imu_overruns",
@@ -216,7 +221,9 @@
     let spin = 0; for (const [, s] of rows) spin = Math.max(spin, Math.abs(s[3]), Math.abs(s[4]), Math.abs(s[5]));
     n.spin = spin * GYR_DPS_PER_LSB;
     const st = f.records.filter(r => r[0] === "status");
-    n.batt = st.length ? [Math.min(...st.map(r => r[2])) / 1000, Math.max(...st.map(r => r[2])) / 1000] : null;
+    // a loop, not Math.min(...list): spreading a long list (a long recording's status records) overflows the stack
+    if (st.length) { let lo = Infinity, hi = -Infinity; for (const r of st) { lo = Math.min(lo, r[2]); hi = Math.max(hi, r[2]); } n.batt = [lo / 1000, hi / 1000]; }
+    else n.batt = null;
     return n;
   }
 
@@ -419,8 +426,11 @@
       const st = stem + (flights.size === 1 ? "" : "_flight" + num);
       for (const [n, t] of Object.entries(csvFiles(f))) files.push([st + "_csv/" + n, t]);
       const bid = st + "_burnout";
-      const own = mountAxes((f.header || {}).mount) !== null;       // the recording's own mounting: no "assumed" note
-      for (const [n, t] of Object.entries(burnoutFiles(f, axes, bid, "TinyFC " + (boardName || "unnamed board") + ", " + stamp + ", slot " + slot, own ? [] : notes)))
+      // a recording that carries its mounting (v6+) uses it: the board's current one, and its note, don't apply
+      const h = f.header || {}, own = h.mount !== undefined;
+      const fnotes = !own ? notes : mountAxes(h.mount) ? [] :
+        ["The mounting wasn't set on the board when this was recorded, so the firmware used the sled's (+y,-z,-x), and so does this."];
+      for (const [n, t] of Object.entries(burnoutFiles(f, axes, bid, "TinyFC " + (boardName || "unnamed board") + ", " + stamp + ", slot " + slot, fnotes)))
         files.push([bid + "/" + n, t]);
     }
     return { files, sum };

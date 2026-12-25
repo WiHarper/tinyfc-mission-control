@@ -21,7 +21,8 @@ function fieldCount(fw) { return fw >= 7 ? 55 : fw >= 6 ? 53 : fw >= 5 ? 48 : fw
 const BUILD_TEST = 2;                                  // logger.h BUILD_FLAGS: a test build, not for flying
 // fields that change only on events, so two quick reads must agree on them (a bad cable can flip bits unseen)
 const STABLE = ["magic", "state", "fault", "slot", "flight", "batt_mv_boot", "vdda_mv_boot", "nonblank0", "nonblank1",
-  "trig_source", "recordings", "fw_version", "fw_crc", "fw_size", "mount"].map(f => LOG_FIELDS.indexOf(f));
+  "trig_source", "recordings", "fw_version", "fw_crc", "fw_size", "num_slots", "slot_size", "false_starts", "stop_reason",
+  "reset_flags", "name0", "name1", "name2", "name3", "mount", "build_flags"].map(f => LOG_FIELDS.indexOf(f));
 const BOOT = 0, ARMED = 1, RECORDING = 2, FINISHING = 3, DONE = 4, BENCH = 5, FAULT = 6;
 const STATE_NAMES = ["BOOT", "ARMED", "RECORDING", "FINISHING", "DONE", "BENCH", "FAULT"];   // DONE: holds a recording
 const LIVE_STATES = [ARMED, RECORDING, FINISHING, DONE, BENCH];
@@ -30,14 +31,24 @@ const FAULTS = { 1: "IMU did not configure", 2: "barometer did not configure", 3
   5: "flash write error" };
 const MAILBOX_STATES = [ARMED, DONE, BENCH, FAULT];
 const SLOT_SIZE = 0x1FF800, NUM_SLOTS = 2;           // firmware v3; v4 says its own layout in the status block
+// how much of the flash the firmware checks blank before it records (logger.h BLANK_CHECK): 128 KB from v7, 4 KB before
+const blankCheck = () => S.st && S.st.fw_version >= 7 ? 0x20000 : 4096;
 const v4 = () => !!(S.st && S.st.fw_version >= 4);
 function layout() {                                   // [number of slots, slot size]
   const st = S.st;
   if (v4() && (st.num_slots === 1 || st.num_slots === 2) && st.slot_size > 0 && st.slot_size <= 0x400000) return [st.num_slots, st.slot_size];
   return [NUM_SLOTS, SLOT_SIZE];
 }
-// the name the board keeps in its own flash (v4), else the list below
+// the name the board keeps in its own flash (v4), else the list below. While the status can't be read (a bad
+// moment on the wires) the last name read from this board is kept, so the title doesn't flip to the list's.
+let lastName = { uid: null, name: null };
 function boardName() {
+  if (!S.st && lastName.uid === S.uid) return lastName.name;
+  const n = boardName1();
+  if (S.st) lastName = { uid: S.uid, name: n };
+  return n;
+}
+function boardName1() {
   if (v4()) {
     let n = "";
     for (const k of ["name0", "name1", "name2", "name3"]) for (let i = 0; i < 4; i++) {
@@ -80,10 +91,11 @@ const S = {
   link: null, khz: SPEEDS[0], badBlocks: 0, retries: 0,
   uid: null, logAddr: null, mbAddr: null, seq: 0,
   st: null, flash: null, lastFlashState: null,
-  busy: null, progress: "", exported: new Set(),  // recKey()s exported and checked this session
+  busy: null, progress: "",
+  exported: new Map(),                             // recKey() -> { now: downloaded in this session, ok: no problems found }
   partial: new Map(),                              // "uid/slot" -> bytes downloaded so far (resume after a drop)
-  confirm: null,                                   // pending erase confirmation
-  renaming: false,                                 // the rename form is open
+  confirm: null,                                   // pending erase confirmation: { uid, sig }
+  renaming: null,                                  // the rename form is open: { uid }
   opening: false,                                  // an ST-Link is being opened (don't start a second loop)
   zeroAlt: null,                                   // live view: altitude zero (m)
   error: "",
@@ -91,8 +103,11 @@ const S = {
 
 // ---- low level: SWD reads/writes that reconnect once if the session dropped
 async function ensureSwd() {
+  if (!S.link) throw unplugged();
   if (S.link.swd) return;
   await S.link.connect(S.khz);
+  if (S.busy && !S.slowing) say("the connection to the board dropped and came back; carrying on", "warn");
+  S.slowing = false;
   // a reconnect in the middle of a job: make sure it's still the same board (a moved cable must not splice
   // another board's flash into this download)
   if (S.uid) {
@@ -101,6 +116,7 @@ async function ensureSwd() {
     if (uid !== S.uid) { S.link.swd = false; S.logAddr = S.mbAddr = null; throw new Error("a different board (or a garbled ID) answered after reconnecting: stopped"); }
   }
 }
+function unplugged() { const e = new Error("the ST-Link was unplugged"); e.unplugged = true; return e; }
 async function rd(addr, len) { await ensureSwd(); return S.link.read(addr, len); }   // S.link is null while a dropped
 // connection's loop winds down (useDevice waits for it), so its reads fail instead of using the next ST-Link
 async function wr(addr, v) { await ensureSwd(); return S.link.write32(addr, v); }
@@ -160,6 +176,11 @@ async function request(cmd, arg0 = 0, arg1 = 0, key = 0, want = 0, timeoutMs = 1
   const hdr = async () => { const b = await rd(S.mbAddr, HDR); const h = {}; MB_FIELDS.forEach((f, i) => h[f] = u32(b, 4 * i)); return h; };
   let h = await hdr();
   if (h.magic !== MB_MAGIC) { S.mbAddr = null; throw new Error("mailbox moved (board reset?)"); }
+  // an earlier request still pending (one that timed out, or another tool's): let it finish, never write over it
+  for (const t0 = Date.now(); h.req_seq !== h.done_seq; h = await hdr()) {
+    if (Date.now() - t0 > 5000) throw new Error("the board is still busy with an earlier request");
+    await sleep(20);
+  }
   // never reuse a sequence number, nor one a request still pending on the board uses (another tool's, say)
   const seq = S.seq = ((Math.max(h.done_seq, h.req_seq, S.seq) + 1) >>> 0) || 1;
   for (const [off, v] of [[8, cmd], [12, arg0], [16, arg1], [20, key], [4, seq]]) await wr(S.mbAddr + off, v);
@@ -202,7 +223,7 @@ async function flashRead(addr, n) {
     S.badBlocks++;
     if (S.badBlocks % 2 === 0) {
       const slower = SPEEDS.find(k => k < S.khz);
-      if (slower) { S.khz = slower; S.link.swd = false; say("SWD clock now " + slower + " kHz", "warn"); }
+      if (slower) { S.khz = slower; S.link.swd = false; S.slowing = true; say("SWD clock now " + slower + " kHz", "warn"); }
     }
     S.retries++;                    // one re-read is routine; say so only when a block fails again
     if (attempt >= 2) say("block " + addr.toString(16).toUpperCase().padStart(6, "0") + ": " + last + " (try " + attempt + " of 8)", "warn");
@@ -211,19 +232,29 @@ async function flashRead(addr, n) {
   throw new Error("block failed 8 times (" + last + "): check the wiring");
 }
 
-async function slotUsed(k) { return !allFF(await flashRead(k * layout()[1], 4096)); }
+// Whether a slot holds data, by the same test the firmware uses before it records: its first BLANK_CHECK bytes
+// (128 KB since v7). Counted on the board (BLANK); armed on the pad the board refuses that, but there it has just
+// passed that same check to arm, so the first page is enough.
+async function slotUsed(k) {
+  const base = k * layout()[1];
+  if (!v4() || S.st.state === ARMED) return !allFF(await flashRead(base, 4096));
+  return (await blankBytes(base, Math.min(blankCheck(), layout()[1]))) > 0;
+}
 async function blankBytes(addr, n) {
   const { h } = await req(CMD_BLANK, addr, n, 0, 0, 10000);
   if (h.status !== 0 || h.r_addr !== addr || h.r_len !== n) throw new Error("blank check: bad reply");
   return h.r_value;
 }
 async function readFlashInfo() {
+  const uid = S.uid;
   const { h } = await req(CMD_INFO, 0, 0, 0, 0, 5000);
   if (h.status !== 0) throw new Error("flash info: " + (MB_STATUS[h.status] || h.status));
   const slots = [];
   for (let k = 0; k < layout()[0]; k++) slots.push(await slotUsed(k));
-  S.flash = { id: h.r_value, sr: h.flash_sr12, slots, rec: null };
-  if (v4() && slots[0]) S.flash.rec = await peekRecording(0, layout()[1]);
+  const flash = { id: h.r_value, sr: h.flash_sr12, slots, rec: null };
+  if (v4() && slots[0]) flash.rec = await peekRecording(0, layout()[1]);
+  if (S.uid !== uid) return;                         // unplugged or another board meanwhile: this is stale
+  S.flash = flash;
   restoreSummary();
 }
 
@@ -233,9 +264,11 @@ function recKey(k) {
   const r = S.flash && S.flash.rec;
   return S.uid + "/" + (r && r.id ? r.id : "slot" + k);
 }
+// what's on the flash, as one string: changes if a recording appears, goes or is replaced
+function flashSig() { return S.flash ? S.flash.slots.map((u, k) => u ? recKey(k) : "-").join(",") : ""; }
 // the board's flash changed in a way we can't be sure of (an erase with no clear answer): forget what we knew
 function forgetBoard(uid) {
-  for (const key of [...S.exported]) if (key.startsWith(uid + "/")) S.exported.delete(key);
+  for (const key of [...S.exported.keys()]) if (key.startsWith(uid + "/")) S.exported.delete(key);
   for (const key of [...S.partial.keys()]) if (key.startsWith(uid + "/")) S.partial.delete(key);
   forgetSummary(uid); if (S.summary && S.summary.uid === uid) S.summary = null;
 }
@@ -271,7 +304,7 @@ async function peekRecording(base, size) {
 
 // ---- actions
 async function doExport() {
-  const stamp = timestamp(), name = boardName() || "unnamed";
+  const stamp = timestamp(), name = boardName() || "unnamed", uid = S.uid;
   const [nSlots, slotSize] = layout();
   let used = 0;
   S.retries = 0;
@@ -326,32 +359,35 @@ async function doExport() {
     saveFile(stem + ".zip", zip, "application/zip");
     S.partial.delete(key);
     say("download started: " + stem + ".zip, " + (zip.size / 1048576).toFixed(1) + " MB (check it's in Downloads before erasing)", "ok");
-    S.summary = { uid: S.uid, stem, lines: sum.lines, ok: sum.ok, bench: !!sum.bench, id: S.flash && S.flash.rec ? S.flash.rec.id : null };
+    S.summary = { uid, stem, lines: sum.lines, ok: sum.ok, bench: !!sum.bench, id: S.flash && S.flash.rec ? S.flash.rec.id : null };
     saveSummary(S.summary);
-    if (sum.ok) S.exported.add(key);
-    else say("slot " + (k + 1) + ": the recording has problems (see the summary)", "warn");
+    S.exported.set(key, { now: true, ok: sum.ok });
+    if (!sum.ok) say("slot " + (k + 1) + ": the recording has problems (see the summary)", "warn");
   }
   if (!used) say("nothing recorded on this board");
   if (S.retries) say(S.retries + " garbled block" + (S.retries > 1 ? "s were" : " was") + " caught by the CRC and read again" +
                      (S.retries > 20 ? ": the wiring is marginal" : ""), S.retries > 20 ? "warn" : "");
-  await readFlashInfo();
+  try { await readFlashInfo(); }                     // the export itself is done: a failure here isn't an export failure
+  catch (e) { if (!e.unplugged) say("couldn't re-read the flash after the export: " + e.message, "warn"); }
 }
 
-async function doErase(uidAtConfirm) {
+async function doErase(c) {
   const st = await readStatus(), uid = await readUid();
-  if (uid !== uidAtConfirm || st.state !== BENCH) { say("erase cancelled: not the same board in BENCH as when you confirmed", "bad"); return; }
+  if (uid !== c.uid || st.state !== BENCH) { say("erase cancelled: not the same board in BENCH as when you confirmed", "bad"); return; }
   S.st = st;
+  await readFlashInfo();                             // the flash now, against what the confirmation showed
+  if (flashSig() !== c.sig) { say("erase cancelled: the flash changed since you confirmed (a new recording?). Look, then erase again", "bad"); return; }
   S.progress = "erasing the whole flash (up to 30 s)";
   render();
   let r;
   try { r = await request(CMD_ERASE, 0, 0, ERASE_KEY, 0, 90000); }   // never retried automatically
   catch (e) {
-    forgetBoard(S.uid);              // it may have erased: what was exported is no longer known to be on the board
+    forgetBoard(c.uid);              // it may have erased: what was exported is no longer known to be on the board
     say("erase: no clear answer (" + e.message + "). The chip may still be erasing: wait 30 s; the slots re-read when it's back", "warn");
     return;
   }
   const ok = r.h.status === 0;
-  say("erase: " + (MB_STATUS[r.h.status] || r.h.status) + ", " + r.h.busy_ms + " ms", ok ? "ok" : "bad");
+  say("erase: " + (MB_STATUS[r.h.status] || r.h.status) + (ok ? ", " + r.h.busy_ms + " ms" : ""), ok ? "ok" : "bad");   // busy_ms is only set by an erase that ran
   if (ok) {
     S.progress = "blank check";
     render();
@@ -360,15 +396,21 @@ async function doErase(uidAtConfirm) {
     const good = h.status === 0 && h.r_addr === 0 && h.r_len === all && h.r_value === 0;
     say("blank check: " + (good ? "all blank" : h.r_value + " bytes not erased"), good ? "ok" : "bad");
     if (good) say("ready to fly: unplug, then connect the battery", "ok");
-    forgetBoard(S.uid);
+    forgetBoard(c.uid);
   }
   await readFlashInfo();
 }
 
 async function doTrigger() {
   const { h } = await request(CMD_TRIGGER, 0, 0, 0, 0, 5000);
-  if (h.status === 0) say("bench recording started (120 s)", "ok");
-  else say("record: " + (MB_STATUS[h.status] || h.status), "bad");
+  if (h.status !== 0) { say("record: " + (MB_STATUS[h.status] || h.status), "bad"); return; }
+  // the board answers before its own blank check, and refuses silently if the flash isn't blank: watch it start
+  for (const t0 = Date.now(); Date.now() - t0 < 3000; await sleep(100)) {
+    S.st = await readStatus();
+    if (S.st.state === RECORDING || S.st.state === FINISHING) { say("bench recording started (120 s)", "ok"); return; }
+  }
+  say("record: the board didn't start" + (S.st.nonblank0 ? ": " + S.st.nonblank0 + " byte" + (S.st.nonblank0 > 1 ? "s" : "") + " of its first " +
+      (blankCheck() >> 10) + " KB " + (S.st.nonblank0 > 1 ? "aren't" : "isn't") + " blank" : "") + ". Export, then erase first", "bad");
 }
 
 async function doRename(uidAtConfirm, name) {
@@ -470,7 +512,8 @@ async function mainLoop(link) {
       if (!S.link.swd || !S.uid) {
         await S.link.connect(S.khz);
         const uid = await readUid();
-        if (uid !== S.uid) { S.flash = null; S.lastFlashState = null; S.logAddr = S.mbAddr = null; S.seq = 0; S.zeroAlt = null; att.reset(); S.lastLive = null; }
+        if (uid !== S.uid) { S.flash = null; S.lastFlashState = null; S.logAddr = S.mbAddr = null; S.seq = 0; S.zeroAlt = null; att.reset(); S.lastLive = null;
+          S.confirm = null; S.renaming = null; }       // an open Erase or Rename was for the board before
         if (uid !== S.uid) say("connected to " + uid, "ok");   // a reconnect to the same board isn't news
         S.uid = uid;
       }
@@ -478,15 +521,24 @@ async function mainLoop(link) {
         const [name, fn] = jobs.shift();
         S.busy = name; S.progress = ""; render();
         S.queued = null;
-        let lock = null;                // keep a phone's screen on during a job (a sleeping page stalls USB)
-        try { lock = navigator.wakeLock ? await navigator.wakeLock.request("screen") : null; } catch (_) {}
-        try { await fn(); buzz(20); }
-        catch (e) { say(name + " failed: " + e.message, "bad"); if (name === "export") say("press Export again: it resumes where it stopped", "warn"); }
-        if (lock) lock.release().catch(() => {});
+        await keepAwake(true);          // keep a phone's screen on during a job (a sleeping page stalls USB)
+        try {
+          // every job starts from a fresh status block (a job queued during a read error would otherwise run with
+          // none, and guess the flash layout and the mounting)
+          S.st = await readStatus();
+          if (!MAILBOX_STATES.includes(S.st.state)) throw new Error("the board is " + (STATE_NAMES[S.st.state] || S.st.state) + " now");
+          await fn(); buzz(20);
+        } catch (e) {
+          if (e.unplugged || S.link !== link) say(name + " stopped: the ST-Link was unplugged" + (name === "export" ? " (press Export again after reconnecting: it resumes)" : ""), "bad");
+          else { say(name + " failed: " + e.message, "bad"); if (name === "export") say("press Export again: it resumes where it stopped", "warn"); }
+        }
+        await keepAwake(false);
         S.busy = null; S.progress = ""; S.lastFlashState = null;
+        if (S.link !== link) break;
       }
       const st = await readStatus();
       S.st = st; S.error = "";
+      if (st.state !== BENCH) { S.confirm = null; S.renaming = null; }   // both need BENCH
       if (st.state !== S.lastFlashState && MAILBOX_STATES.includes(st.state)) await readFlashInfo();
       S.lastFlashState = st.state;
       applyMounting();
@@ -502,6 +554,7 @@ async function mainLoop(link) {
     } catch (e) {
       if (S.link !== link) break;
       S.error = e.message; S.st = null; S.link.swd = false; S.logAddr = S.mbAddr = null;
+      S.confirm = null; S.renaming = null;          // no status: an open Erase or Rename can't be trusted any more
       render();
       await sleep(1000);
     }
@@ -531,12 +584,20 @@ async function useDevice(dev) {
 
 function dropDevice(why) {
   if (!S.link) return;
-  S.link = null; S.st = null; S.uid = null; S.flash = null; S.busy = null; S.confirm = null; S.renaming = false; jobs = [];
+  S.link = null; S.st = null; S.uid = null; S.flash = null; S.busy = null; S.confirm = null; S.renaming = null; jobs = [];
   S.queued = null;
   S.wantDisconnect = false; S.error = "";
   say(why || "ST-Link unplugged");
   render();
 }
+
+// the screen wake lock for a job; the browser drops it whenever the page is hidden, so it's asked for again on return
+let wakeLock = null;
+async function keepAwake(on) {
+  if (!on) { if (wakeLock) wakeLock.release().catch(() => {}); wakeLock = null; return; }
+  try { wakeLock = navigator.wakeLock ? await navigator.wakeLock.request("screen") : null; } catch (_) { wakeLock = null; }
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && S.busy) keepAwake(true); });
 
 // ---- files
 function timestamp() {
@@ -602,7 +663,7 @@ function restoreSummary() {
   const r = S.flash && S.flash.rec, x = savedSummaries()[S.uid];
   if (!r || !r.id || !x || x.id !== r.id) { if (S.summary && (S.summary.uid !== S.uid || !r || S.summary.id !== r.id)) S.summary = null; return; }
   S.summary = x;
-  if (x.ok) S.exported.add(recKey(0));
+  if (!S.exported.has(recKey(0))) S.exported.set(recKey(0), { now: false, ok: x.ok });   // downloaded, in an earlier session
 }
 
 // a summary line "Label       value" -> a tile: the leading number (with its unit) large, the rest underneath
@@ -687,7 +748,9 @@ function hero(st) {
       sub: pct ? pct[1] + "%" + (left ? " \u00B7 " + left[1] + " left" : "") : p || "" };
   }
   if (!st) return { tone: S.error ? "bad" : "idle", title: "Looking for the board", sub: S.error ? "" : "on the SWD wires" };
-  if (st.fault) return { tone: "bad", title: "Fault", sub: FAULTS[st.fault] || "code " + st.fault, subTone: "bad" };
+  const ex = exportState();
+  if (st.fault) return { tone: "bad", title: "Fault", sub: (FAULTS[st.fault] || "code " + st.fault) +
+    (ex === "none" ? " \u00B7 recording not exported yet" : ""), subTone: "bad" };
   const next = S.queued ? " \u00B7 " + S.queued + " next" : "";
   switch (st.state) {
     case BOOT: return { tone: "busy", title: "Starting up", sub: "checking the flash" };
@@ -702,8 +765,19 @@ function hero(st) {
   const f = S.flash, has = f && f.slots.some(Boolean);
   if (!f) return { tone: "ok", title: "Connected", sub: "reading the flash" + next };
   if (!has) return { tone: "ok", title: "Ready", sub: "flash is empty" + next };
-  const done = f.slots.every((u, k) => !u || S.exported.has(recKey(k)));
-  return { tone: done ? "ok" : "warn", title: "Recording saved", sub: (done ? "exported and checked" : "not exported yet") + next, subTone: done ? "" : "warn" };
+  const sub = { none: "not exported yet", problems: "downloaded; the recording has problems (see the summary)",
+    earlier: "downloaded in an earlier session: check the .zip is in your files", now: "downloaded: check the .zip is in your files" }[ex];
+  return { tone: ex === "none" ? "warn" : "ok", title: "Recording saved", sub: sub + next, subTone: ex === "none" ? "warn" : "" };
+}
+// what's known about exporting what's on the flash: "none" (a recording not downloaded), "problems" (downloaded,
+// the decode found problems), "earlier" (downloaded, but in an earlier session: the file may be gone), "now",
+// or "" (nothing to export). Only a download started in this session counts as safe to erase.
+function exportState() {
+  const f = S.flash, used = f ? f.slots.map((u, k) => u ? S.exported.get(recKey(k)) : null).filter((x, k) => f.slots[k]) : [];
+  if (!used.length) return "";
+  if (used.some(x => !x)) return "none";
+  if (used.some(x => !x.ok)) return "problems";
+  return used.some(x => !x.now) ? "earlier" : "now";
 }
 
 // the mounting in words, with where it's kept underneath
@@ -751,7 +825,7 @@ function boardSection(st) {
 function recordingSection(st) {
   const fl = S.flash, total = layout()[0] * layout()[1];
   if (fl.slots.length !== 1 || !v4()) {              // firmware v3: two slots, used or not
-    return fl.slots.map((u, k) => { const done = S.exported.has(recKey(k));
+    return fl.slots.map((u, k) => { const done = S.exported.has(recKey(k));   // downloaded (this session or an earlier one)
       return row("Slot " + (k + 1), u ? (done ? "saved, exported" : "saved, not exported") : "empty", u ? (done ? "ok" : "warn") : "muted"); }).join("");
   }
   const r = fl.rec;
@@ -861,21 +935,27 @@ $("theme").onclick = () => {
   localStorage.setItem("tinyfc-theme", t);
   if (view) view.setTheme(t);
 };
-$("rename").onclick = () => { S.renaming = true; $("renameInput").value = boardName() || ""; render(); $("renameInput").focus(); };
-$("renameCancel").onclick = () => { S.renaming = false; render(); };
+$("rename").onclick = () => { S.renaming = { uid: S.uid }; $("renameInput").value = boardName() || ""; render(); $("renameInput").focus(); };
+$("renameCancel").onclick = () => { S.renaming = null; render(); };
 $("renameGo").onclick = () => {
   const n = $("renameInput").value.trim();
   if (!/^[ -~]{1,16}$/.test(n)) { say("names are 1 to 16 plain characters (letters, digits, spaces, punctuation)", "warn"); return; }
-  S.renaming = false;
-  const uid = S.uid;
+  if (!S.renaming) return;
+  const uid = S.renaming.uid;                         // the board the form was opened for
+  S.renaming = null;
   queue("rename", () => doRename(uid, n));
 };
 $("renameInput").onkeydown = e => { if (e.key === "Enter") $("renameGo").click(); if (e.key === "Escape") $("renameCancel").click(); };
 $("erase").onclick = () => {
-  const unsaved = (S.flash ? S.flash.slots : []).map((u, k) => u && !S.exported.has(recKey(k)) ? k + 1 : 0).filter(Boolean);
-  S.confirm = { uid: S.uid, text: "Everything on " + esc(boardName() || "this board") + "'s flash will be gone. " +
-    (unsaved.length ? "<span class='bad'>" + (S.flash.slots.length === 1 ? "The recording" : "Slot " + unsaved.join(" and ")) +
-      " hasn't been exported.</span>" : "Check the exported .zip is in your Downloads first.") + " Type ERASE to go ahead." };
+  const slots = S.flash ? S.flash.slots : [], one = slots.length === 1;
+  const which = ks => one ? "The recording" : "Slot " + ks.join(" and ");
+  const unsaved = slots.map((u, k) => u && !S.exported.has(recKey(k)) ? k + 1 : 0).filter(Boolean);
+  const earlier = slots.map((u, k) => u && S.exported.has(recKey(k)) && !S.exported.get(recKey(k)).now ? k + 1 : 0).filter(Boolean);
+  // the flash as shown now: doErase checks it's still the same before it erases
+  S.confirm = { uid: S.uid, sig: flashSig(), text: "Everything on " + esc(boardName() || "this board") + "'s flash will be gone. " +
+    (unsaved.length ? "<span class='bad'>" + which(unsaved) + " hasn't been exported.</span>" :
+     earlier.length ? "<span class='bad'>" + which(earlier) + " was downloaded in an earlier session: check the .zip is still in your files.</span>" :
+     "Check the exported .zip is in your Downloads first.") + " Type ERASE to go ahead." };
   $("confirmInput").value = "";
   render();
   $("confirmInput").focus();
@@ -883,8 +963,8 @@ $("erase").onclick = () => {
 $("confirmGo").onclick = () => {
   if (!S.confirm) return;
   if ($("confirmInput").value.trim() !== "ERASE") { say("erase not started: type ERASE exactly", "warn"); return; }
-  const uid = S.confirm.uid; S.confirm = null;
-  queue("erase", () => doErase(uid));
+  const c = S.confirm; S.confirm = null;
+  queue("erase", () => doErase(c));
 };
 // ---- app feel
 // a short vibration (Android; elsewhere nothing happens)

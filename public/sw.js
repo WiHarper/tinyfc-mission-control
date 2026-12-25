@@ -2,7 +2,7 @@
 // version is picked up whenever there is a connection; the cached copy is used when offline or when the network
 // takes more than 3 s (weak signal at a launch site). "no-cache" skips the browser's HTTP cache, so the files
 // come from the latest deploy rather than whatever the browser kept (Cloudflare's caching is set in _headers).
-const CACHE = "tinyfc-v14";
+const CACHE = "tinyfc-v15";
 const FILES = ["./", "index.html", "theme.js", "style.css", "app.js", "stlink.js", "decode.js", "zip.js", "attitude.js", "view3d.js", "vendor/three.js",
   "vendor/fonts.css", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });

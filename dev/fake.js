@@ -43,10 +43,13 @@
     } else if (cmd === 3) { let n = 0; for (let i = a0; i < a0 + a1; i++) if (FLASH[i] !== 0xFF) n++; setMb(44, n); }
     else if (cmd === 4) {
       if (key !== 0xE7A5E000) status = 3;
-      else { FLASH.fill(0xFF); FAKE.erased = true; setMb(56, 4950); setMb(60, 21000); }
+      else { FLASH.fill(0xFF); FAKE.erased = true; setMb(48, 4950); setMb(56, 21000); }   // batt_mv, busy_ms
     } else if (cmd === 5) {
-      if (FLASH.subarray(0, 4096).every(x => x === 0xFF)) { FAKE.triggered = true; FAKE.recStart = performance.now(); setLog("state", 2); setLog("trig_source", 3); setLog("stop_reason", 0); }
-      else status = 8;
+      // as main.c: the request is answered OK at once; the recording starts only if the first BLANK_CHECK bytes are
+      // blank (128 KB from v7), and otherwise the board refuses silently (slot_nonblank[0] says why)
+      const n = FLASH.subarray(0, FW >= 7 ? 0x20000 : 4096).reduce((s, x) => s + (x !== 0xFF), 0);
+      setLog("nonblank0", n);
+      if (!n) { FAKE.triggered = true; FAKE.recStart = performance.now(); setLog("state", 2); setLog("trig_source", 3); setLog("stop_reason", 0); }
     }
     else if (cmd === 6) {
       if (key !== 0x4E414D45) status = 3;
