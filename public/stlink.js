@@ -28,14 +28,6 @@
       this.probe = PROBES[dev.productId];
       this.name = this.probe ? this.probe.name : "unknown ST-Link";
       this.swd = false;              // in an SWD session with a target
-      this.chain = Promise.resolve(); // USB commands run one at a time, in order
-    }
-
-    // serialise: the status poll and an export must never interleave USB transfers
-    run(fn) {
-      const p = this.chain.then(fn, fn);
-      this.chain = p.catch(() => {});
-      return p;
     }
 
     async _xfer(bytes, inLen, outData) {
@@ -93,7 +85,7 @@
     async _status(what, addr, tries) {
       const st = await this._xfer([0xF2, 0x3B], 2);                   // GETLASTRWSTATUS
       if (st[0] === OK) return true;
-      if (WAITS.includes(st[0]) && tries < WAIT_TRIES) { this.waits = (this.waits || 0) + 1; await sleep(WAIT_MS); return false; }
+      if (WAITS.includes(st[0]) && tries < WAIT_TRIES) { await sleep(WAIT_MS); return false; }
       this.swd = false;
       throw new Error("SWD " + what + " at " + hex8(addr) + " failed (status 0x" + st[0].toString(16) +
         (WAITS.includes(st[0]) ? ": the board stayed busy" : "") + ")");

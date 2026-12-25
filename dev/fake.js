@@ -3,7 +3,7 @@
 "use strict";
 (function () {
   const Real = window.StLink;
-  const FW = +(new URLSearchParams(location.search).get("fw") || 6);   // ?fw=5: no shadow logic, ?fw=4: no mounting
+  const FW = +(new URLSearchParams(location.search).get("fw") || 7);   // ?fw=6: no v7 fields, ?fw=5: no shadow logic, ?fw=4: no mounting
   const RAM = new Uint8Array(24 * 1024), FLASH = new Uint8Array(0x400000).fill(0xFF);
   const LOG = 0x20000100, MB = 0x20000400, UIDB = new Uint8Array(12);
   const dvR = new DataView(RAM.buffer);
@@ -13,10 +13,11 @@
     "imu_overruns", "max_amag_mg", "recordings", "loop_max_us", "acc_x", "acc_y", "acc_z", "gyro_x", "gyro_y", "gyro_z",
     "p_raw", "t_raw", "batt_mv_now", "live_count", "fw_version", "fw_crc", "fw_size", "uid0", "uid1", "uid2",
     "num_slots", "slot_size", "false_starts", "stop_reason", "reset_flags", "spi_timeouts", "adc_timeouts",
-    "name0", "name1", "name2", "name3", "mount", "fl_state", "fl_agl_cm", "kf_h_cm", "kf_v_cms", "fl_axial_mg"];
+    "name0", "name1", "name2", "name3", "mount", "fl_state", "fl_agl_cm", "kf_h_cm", "kf_v_cms", "fl_axial_mg",
+    "build_flags", "baro_bad"];
   const setLog = (f, v) => dvR.setInt32(LOG - 0x20000000 + 4 * F.indexOf(f), v, true);
   setLog("magic", 0x10C6E401); setLog("state", 5); setLog("batt_mv_boot", 4950); setLog("recordings", 0);
-  setLog("fw_version", FW); setLog("num_slots", 1); setLog("slot_size", 0x3FF000); setLog("stop_reason", 1);
+  setLog("fw_version", FW); setLog("num_slots", 1); setLog("slot_size", 0x3FF000); setLog("stop_reason", 1);   // LOG_SLOT
   setLog("acc_x", -985); setLog("acc_y", -60); setLog("acc_z", 12); setLog("p_raw", 98000 * 64); setLog("t_raw", 24.5 * 65536);
   setLog("gyro_x", 120); setLog("gyro_y", -40); setLog("gyro_z", 15); setLog("fw_crc", 0x1234ABCD | 0); setLog("fw_size", 8568);
   dvR.setUint32(MB - 0x20000000, 0x584F424D, true);
