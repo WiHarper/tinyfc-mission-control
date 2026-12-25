@@ -6,8 +6,8 @@ no USB port on TinyFC, and nothing to install on the computer or phone.
 
 It shows the board's state, its live readings and its attitude in 3D (as the rocket, or as the board), and it
 exports the recording, erases the flash, starts 120 s bench recordings, sets which way the board is mounted in the
-rocket and names the board. Export downloads the raw `.bin` and checks every block with a CRC-32; the page also
-decodes it into a short summary.
+rocket and names the board. Export reads the recording, checking every block with a CRC-32, and saves one `.zip`:
+the raw `.bin`, a short summary, CSV files, and a flight folder for Burnout. The summary also shows on the page.
 
 A browser never says whether a download was saved, so after an export the page says "downloaded: check the .zip is
 in your files", not "saved". A download from an earlier session keeps a red line in the Erase dialog. Erase reads the
@@ -24,6 +24,9 @@ after which it works offline.
   - `decode.js`: the log format, the same decoder as `decode_log.py` in the firmware repo.
   - `attitude.js`: attitude from the live accelerometer and gyro readings (a complementary filter).
   - `view3d.js`: the 3D view (three.js).
+  - `zip.js`: builds the export `.zip` (the browser's own deflate).
+  - `sw.js`: the service worker: keeps a copy of the site so it opens with no signal.
+  - `theme.js`: applies the saved light or dark theme before the page draws (no flash of the wrong one).
   - `vendor/`: three.js r187 with OrbitControls, Geist Mono and Roboto, copied from Burnout.
 - `dev/`: a simulated board for testing without hardware.
 

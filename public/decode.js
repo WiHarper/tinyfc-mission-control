@@ -17,6 +17,7 @@
   const hex6 = n => n.toString(16).toUpperCase().padStart(6, "0");
 
   function parseHeader(dv, o, used) {
+    if (used < 42) return {};                            // shorter than any version writes: read nothing from it
     const d = { fw_version: dv.getUint16(o, true), build_flags: dv.getUint16(o + 2, true), source: dv.getUint8(o + 41) };
     if (used >= 62) d.uid = [0, 4, 8].map(k => hex8(dv.getUint32(o + 46 + k, true))).join("-");
     if (used >= 66) d.mount = dv.getUint32(o + 62, true);                    // v6
@@ -102,6 +103,7 @@
   function decode(b) {
     const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
     const flights = new Map(), problems = [];
+    let last = null;
     for (let off = 0; off + PAGE <= b.length; off += PAGE) {
       let blank = true;
       for (let k = 0; k < PAGE; k++) if (b[off + k] !== 0xFF) { blank = false; break; }
@@ -109,29 +111,55 @@
       let r;
       try { r = parsePage(b, dv, off); }
       catch (e) { problems.push("page at 0x" + hex6(off) + ": " + e.message); continue; }
-      if (!r.hdr.crc_ok) problems.push("page at 0x" + hex6(off) + " (seq " + r.hdr.seq + "): CRC failed");
-      if (!flights.has(r.hdr.flight)) flights.set(r.hdr.flight, { pages: [], records: [] });
-      const f = flights.get(r.hdr.flight);
+      let num = r.hdr.flight;
+      if (!r.hdr.crc_ok) {
+        problems.push("page at 0x" + hex6(off) + " (seq " + r.hdr.seq + "): CRC failed");
+        if (last !== null) num = last;                   // its flight number can't be trusted: the one before it
+      }
+      last = num;
+      if (!flights.has(num)) flights.set(num, { pages: [], records: [], recs: [] });
+      const f = flights.get(num);
       if (r.hdr.info) f[r.hdr.type === 1 ? "header" : "end"] = r.hdr.info;
       f.pages.push(r.hdr);
-      for (const x of r.recs) f.records.push(x);
+      f.recs.push(r.recs);
     }
-    for (const f of flights.values()) f.records = continuousTimes(f.records);
+    for (const f of flights.values()) {
+      dropStale(f, problems);
+      const all = []; for (const rs of f.recs) for (const x of rs) all.push(x);
+      delete f.recs;
+      f.records = continuousTimes(all);
+    }
     return { flights, problems };
+  }
+  // a CRC-valid page left over from an older recording, in the middle of this one (drop_stale() in decode_log.py)
+  function dropStale(f, problems) {
+    const pg = f.pages, keep = [];
+    for (let i = 0; i < pg.length; i++) {
+      const p = pg[i];
+      if (i > 0 && i < pg.length - 1 && p.crc_ok && pg[i - 1].crc_ok && pg[i + 1].crc_ok &&
+          p.seq !== pg[i - 1].seq + 1 && pg[i + 1].seq === pg[i - 1].seq + 1) {
+        problems.push("page at 0x" + hex6(p.offset) + " (seq " + p.seq + "): left over from an older recording, skipped");
+        continue;
+      }
+      keep.push(i);
+    }
+    f.pages = keep.map(i => pg[i]); f.recs = keep.map(i => f.recs[i]);
   }
 
   // One time line in record order (see continuous_times() in decode_log.py): each step of the 32-bit microsecond
   // counter is read as a signed difference (a wrap goes forward, a record stamped a little early goes back a
-  // little), and after a reset in flight (event 4, RESUMED: the counter restarted) the times carry on from the last
-  // time before it.
+  // little), and after a reset in flight (event 4, RESUMED: the counter restarted, or a step back of over a second:
+  // its RESUMED page was lost) the times carry on from the last time before it.
   const EV_RESUMED = 4;
   function continuousTimes(recs) {
     let prev = null, now = 0;
     return recs.map((r, k) => {
       const t = r[1];
       if (r[0] === "event" && r[2] === EV_RESUMED) prev = null;
-      if (prev === null) now = k ? now + t : t;
-      else now += ((t - prev + 2 ** 31) % 2 ** 32 + 2 ** 32) % 2 ** 32 - 2 ** 31;
+      let step = prev === null ? null : ((t - prev + 2 ** 31) % 2 ** 32 + 2 ** 32) % 2 ** 32 - 2 ** 31;
+      if (step !== null && step < -1000000) step = null;
+      if (step === null) now = k ? now + t : t;
+      else now += step;
       prev = t;
       const c = r.slice(); c[1] = now; return c;
     });
@@ -143,12 +171,12 @@
     const pts = [];
     let idx = -1;
     for (const r of f.records) if (r[0] === "imu") { idx += r[2].length; pts.push([idx, sec(r[1]), r[2]]); }
-    if (pts.length < 3) { const out = []; for (const p of pts) for (const s of p[2]) out.push([p[1], s]); out.rate = null; return out; }
+    if (pts.length < 3 || pts[pts.length - 1][1] === pts[0][1]) { const out = []; for (const p of pts) for (const s of p[2]) out.push([p[1], s]); out.rate = null; return out; }
     const nominal = (pts[pts.length - 1][0] - pts[0][0]) / (pts[pts.length - 1][1] - pts[0][1]);
     const segs = []; let cur = [pts[0]];
     for (const p of pts.slice(1)) {
       const q = cur[cur.length - 1];
-      if (Math.abs((p[1] - q[1]) - (p[0] - q[0]) / nominal) > 0.020) { segs.push(cur); cur = []; }
+      if (Math.abs((p[1] - q[1]) - (p[0] - q[0]) / nominal) > 0.010) { segs.push(cur); cur = []; }   // see decode_log.py
       cur.push(p);
     }
     segs.push(cur);
@@ -174,6 +202,9 @@
   const maxOf = (arr, lo, hi) => { let m = -Infinity; for (let i = lo; i < hi; i++) if (arr[i] > m) m = arr[i]; return m; };
   const minOf = (arr, lo, hi) => { let m = Infinity; for (let i = lo; i < hi; i++) if (arr[i] < m) m = arr[i]; return m; };
 
+  const P_MIN_RAW = 30000 * 64, P_MAX_RAW = 110000 * 64;   // main.c: barometer readings outside 30-110 kPa are bad
+  const psum = (arr, lo, hi) => { let s = 0; for (let i = lo; i < hi; i++) s += arr[i]; return s; };
+  // the same numbers as flight_numbers() in decode_log.py, worked out the same way
   function flightNumbers(f) {
     let trig = null;
     for (const r of f.records) if (r[0] === "event" && trig === null && (r[2] === 1 || r[2] === 3)) trig = sec(r[1]);
@@ -182,10 +213,20 @@
     if (!rows.length) return null;
     const t = rows.map(r => r[0] - trig);
     const mag = rows.map(([, s]) => Math.sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]) * ACC_G_PER_LSB);
+    const nose = recordingAxes(f), sg = nose[2][0] === "-" ? -1 : 1, ix = "xyz".indexOf(nose[2][nose[2].length - 1]);
+    const axial = rows.map(([, s]) => sg * s[ix] * ACC_G_PER_LSB);
     let i0 = t.findIndex(x => x >= 0); if (i0 < 0) i0 = 0;
-    let k = i0;                    // end of boost: |a| stays below 3 g for 50 samples
-    while (k < t.length - 1 && (mag[k + 1] >= 3.0 || (k + 50 < t.length && maxOf(mag, k + 1, k + 50) >= 3.0))) k++;
-    const br = f.records.filter(r => r[0] === "baro");
+    const nFirst = Math.min(20, axial.length - i0);
+    const byAxis = psum(axial, i0, i0 + nFirst) / Math.max(1, nFirst) >= 1.5;
+    let j = i0, k = i0;
+    if (byAxis) {
+      while (j > 0 && axial[j - 1] >= 1.5) j--;
+      while (k < t.length - 20 && psum(axial, k + 1, k + 21) / 20 >= 0) k++;
+    } else {
+      while (j > 0 && mag[j - 1] >= 3.0) j--;
+      while (k < t.length - 1 && (mag[k + 1] >= 3.0 || (k + 50 < t.length && maxOf(mag, k + 1, k + 50) >= 3.0))) k++;
+    }
+    const br = f.records.filter(r => r[0] === "baro" && r[2] >= P_MIN_RAW && r[2] <= P_MAX_RAW);
     if (!br.length) return null;
     const tb = br.map(r => sec(r[1]) - trig);
     const alt = br.map(r => 44330.77 * (1 - Math.pow(r[2] / 64.0 / 101325, 0.190263)));
@@ -196,35 +237,63 @@
     if (h.pad_alt_m !== undefined) p0 = h.pad_alt_m;
     else {
       let pad = alt.filter((a, i) => tb[i] < -0.1); if (!pad.length) pad = alt.slice(0, 20);
-      p0 = pad.reduce((x, y) => x + y, 0) / pad.length;
+      p0 = psum(pad, 0, pad.length) / pad.length;
       aboveStart = h.source === 2;
     }
-    const agl = alt.map(a => a - p0);
-    let ia = 0; for (let i = 1; i < agl.length; i++) if (agl[i] > agl[ia]) ia = i;
-    const n = { apogee: agl[ia], t_apogee: tb[ia], boost_g: maxOf(mag, 0, k + 1), eject_g: null, t_eject: null,
-                clipped: false, descent: null, t_land: null, above_start: aboveStart };
-    let j = i0; while (j > 0 && mag[j - 1] >= 3.0) j--;
-    n.burn = t[k] - t[j];
-    const win = []; for (let i = k + 1; i < t.length; i++) if (t[i] < tb[ia] + 10) win.push(i);
+    const agl = alt.map(a => a - p0), nb = agl.length;
+    const med = agl.map((a, i) => i === 0 || i === nb - 1 ? a : [agl[i - 1], a, agl[i + 1]].sort((x, y) => x - y)[1]);
+    let b0 = tb.findIndex(x => x >= 0); if (b0 < 0) b0 = 0;
+    let b1 = nb, top = -1e30;
+    for (let i = b0; i < nb - 300; i++) {
+      top = Math.max(top, med[i]);
+      if (tb[i] >= 1.0 && top - agl[i] > 5.0 && maxOf(agl, i, i + 300) - minOf(agl, i, i + 300) < 1.0) { b1 = i; break; }
+    }
+    const lo = b1 > b0 ? b0 : 0, hi = b1 > b0 ? b1 : nb;
+    let ia = lo; for (let i = lo + 1; i < hi; i++) if (med[i] > med[ia]) ia = i;
+    const n = { apogee: med[ia], t_apogee: tb[ia], boost_g: maxOf(mag, 0, k + 1), burn: t[k] - t[j], burn_by_axis: byAxis,
+                eject_g: null, t_eject: null, clipped: false, descent: null, t_land: null, above_start: aboveStart };
+    let land = null;
+    for (let i = ia; i < nb - 300; i++) if (maxOf(agl, i, i + 300) - minOf(agl, i, i + 300) < 1.0) { land = i; break; }
+    if (land !== null && land - ia > 200) n.t_land = tb[land];
+    const end = n.t_land === null ? tb[ia] + 10 : Math.min(tb[ia] + 10, n.t_land - 1.0);
+    const win = []; for (let i = k + 1; i < t.length; i++) if (t[i] < end) win.push(i);
     if (win.length) {
       let ie = win[0]; for (const i of win) if (mag[i] > mag[ie]) ie = i;
-      n.eject_g = mag[ie]; n.t_eject = t[ie];
-      n.clipped = win.some(i => Math.max(Math.abs(rows[i][1][0]), Math.abs(rows[i][1][1]), Math.abs(rows[i][1][2])) >= 32760);
+      if (mag[ie] >= 3.0) {
+        n.eject_g = mag[ie]; n.t_eject = t[ie];
+        n.clipped = win.some(i => Math.max(Math.abs(rows[i][1][0]), Math.abs(rows[i][1][1]), Math.abs(rows[i][1][2])) >= 32760);
+      }
     }
-    let land = null;
-    for (let i = ia; i < tb.length - 300; i++) if (maxOf(agl, i, i + 300) - minOf(agl, i, i + 300) < 1.0) { land = i; break; }
-    if (land !== null && land - ia > 200) {
-      n.t_land = tb[land];
-      const a0 = ia + 100, a1 = land - 50;
-      if (a1 > a0) n.descent = -(agl[a1] - agl[a0]) / (tb[a1] - tb[a0]);
+    if (n.t_land !== null) {
+      const t0 = (n.t_eject !== null ? n.t_eject : tb[ia] - 1.0) + 2.0, xs = [], ys = [];
+      for (let i = ia; i < land; i++) if (t0 <= tb[i] && tb[i] <= n.t_land - 0.5) { xs.push(tb[i]); ys.push(agl[i]); }
+      if (xs.length >= 50) {
+        const mx = psum(xs, 0, xs.length) / xs.length, my = psum(ys, 0, ys.length) / ys.length;
+        let sxx = 0, sxy = 0;
+        for (let i = 0; i < xs.length; i++) { sxx += (xs[i] - mx) ** 2; sxy += (xs[i] - mx) * (ys[i] - my); }
+        n.descent = sxx ? -sxy / sxx : null;
+      }
     }
-    let spin = 0; for (const [, s] of rows) spin = Math.max(spin, Math.abs(s[3]), Math.abs(s[4]), Math.abs(s[5]));
+    let spin = 0;
+    for (let i = 0; i < rows.length; i++) if (t[i] >= 0 && t[i] <= tb[ia]) {
+      const s = rows[i][1]; spin = Math.max(spin, Math.sqrt(s[3] * s[3] + s[4] * s[4] + s[5] * s[5]));
+    }
     n.spin = spin * GYR_DPS_PER_LSB;
     const st = f.records.filter(r => r[0] === "status");
     // a loop, not Math.min(...list): spreading a long list (a long recording's status records) overflows the stack
     if (st.length) { let lo = Infinity, hi = -Infinity; for (const r of st) { lo = Math.min(lo, r[2]); hi = Math.max(hi, r[2]); } n.batt = [lo / 1000, hi / 1000]; }
     else n.batt = null;
     return n;
+  }
+
+  // dropped pages and IMU overruns from before each reset (the end page only counts since the last one)
+  function countsBeforeResets(f) {
+    let d = 0, o = 0, last = null;
+    for (const r of f.records) {
+      if (r[0] === "status") last = r;
+      else if (r[0] === "event" && r[2] === EV_RESUMED && last !== null) { o += last[4]; d += last[5]; last = null; }
+    }
+    return [d, o];
   }
 
   function logOk(f) {
@@ -235,8 +304,9 @@
     for (let i = 1; i < seqs.length; i++) if (seqs[i] !== seqs[i - 1] + 1) { problems.push("sequence gaps"); break; }
     if (!types.includes(1)) problems.push("no header page");
     if (!types.includes(3)) problems.push("no end page (power lost?)");
-    if (e.pages !== undefined && (e.dropped_pages || e.flash_errors || e.imu_overruns))
-      problems.push("dropped " + e.dropped_pages + ", flash errors " + e.flash_errors + ", overruns " + e.imu_overruns);
+    const [d0, o0] = countsBeforeResets(f);
+    const d = (e.dropped_pages || 0) + d0, fe = e.flash_errors || 0, o = (e.imu_overruns || 0) + o0;
+    if (d || fe || o) problems.push("dropped " + d + ", flash errors " + fe + ", overruns " + o);
     return problems;
   }
 
@@ -288,9 +358,10 @@
       if (n.eject_g) acc += ", " + (n.clipped ? ">" : "") + fx(n.eject_g, 0) + " g at ejection (T+" + fx(n.t_eject, 1) + " s)" +
                             (n.clipped ? ", sensor limit reached" : "");
       L.push("Max accel   " + acc);
-      L.push("Burn        " + fx(n.burn, 2) + " s above 3 g");
-      if (n.t_land) L.push("Descent     " + fx(n.descent || 0, 1) + " m/s, landed T+" + fx(n.t_land, 0) + " s");
-      L.push("Max spin    " + fx(n.spin, 0) + " deg/s");
+      L.push("Burn        " + fx(n.burn, 2) + " s " + (n.burn_by_axis ? "until thrust ended" : "above 3 g"));
+      if (n.t_land) L.push(n.descent !== null ? "Descent     " + fx(n.descent, 1) + " m/s, landed T+" + fx(n.t_land, 0) + " s"
+                                              : "Landed      T+" + fx(n.t_land, 0) + " s");
+      L.push("Max spin    " + fx(n.spin, 0) + " deg/s on the way up");
       if (n.batt) L.push("Battery     " + fx(n.batt[0], 2) + "-" + fx(n.batt[1], 2) + " V");
     } else L.push("No trigger in this recording.");
     if (resets.length) {

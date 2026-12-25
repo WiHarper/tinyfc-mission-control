@@ -47,7 +47,8 @@
     } else if (cmd === 5) {
       // as main.c: the request is answered OK at once; the recording starts only if the first BLANK_CHECK bytes are
       // blank (128 KB from v7), and otherwise the board refuses silently (slot_nonblank[0] says why)
-      const n = FLASH.subarray(0, FW >= 7 ? 0x20000 : 4096).reduce((s, x) => s + (x !== 0xFF), 0);
+      let n = 0;                                   // stops at the first 64 bytes that aren't blank, like recorder.c
+      for (let a = 0; a < (FW >= 7 ? 0x20000 : 4096) && !n; a += 64) for (let i = a; i < a + 64; i++) n += FLASH[i] !== 0xFF;
       setLog("nonblank0", n);
       if (!n) { FAKE.triggered = true; FAKE.recStart = performance.now(); setLog("state", 2); setLog("trig_source", 3); setLog("stop_reason", 0); }
     }

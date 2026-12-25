@@ -26,7 +26,7 @@ const STABLE = ["magic", "state", "fault", "slot", "flight", "batt_mv_boot", "vd
 const BOOT = 0, ARMED = 1, RECORDING = 2, FINISHING = 3, DONE = 4, BENCH = 5, FAULT = 6;
 const STATE_NAMES = ["BOOT", "ARMED", "RECORDING", "FINISHING", "DONE", "BENCH", "FAULT"];   // DONE: holds a recording
 const LIVE_STATES = [ARMED, RECORDING, FINISHING, DONE, BENCH];
-const STOP_REASONS = { 1: "landed", 2: "flash full", 3: "timer (bench)", 4: "flush timeout" };
+const STOP_REASONS = { 1: "landed", 2: "flash full", 3: "timer (bench)", 4: "flush timeout" };   // 4: firmware before 2026-12-25
 const FAULTS = { 1: "IMU did not configure", 2: "barometer did not configure", 3: "flash ID or protection bits wrong",
   5: "flash write error" };
 const MAILBOX_STATES = [ARMED, DONE, BENCH, FAULT];
@@ -288,7 +288,9 @@ async function peekRecording(base, size) {
     const mid = (lo + hi) >> 1;
     if (allFF(await flashRead(base + mid * 256, 16))) hi = mid; else lo = mid;
   }
-  rec.pages = lo + 1; rec.full = rec.pages >= n - 1;
+  // full: the firmware stops when what its RAM queue holds (40 pages) plus a few would no longer fit, and keeps the
+  // last page for the end page
+  rec.pages = lo + 1; rec.full = rec.pages >= n - 48;
   const last = await flashRead(base + lo * 256, 256);
   rec.resumed = !!(u16(last, 12) & 2);
   if (!rec.resumed && last[3] === 3 && lo > 0)       // before v7 the end page didn't carry RESUMED: the page before does
@@ -409,8 +411,9 @@ async function doTrigger() {
     S.st = await readStatus();
     if (S.st.state === RECORDING || S.st.state === FINISHING) { say("bench recording started (120 s)", "ok"); return; }
   }
-  say("record: the board didn't start" + (S.st.nonblank0 ? ": " + S.st.nonblank0 + " byte" + (S.st.nonblank0 > 1 ? "s" : "") + " of its first " +
-      (blankCheck() >> 10) + " KB " + (S.st.nonblank0 > 1 ? "aren't" : "isn't") + " blank" : "") + ". Export, then erase first", "bad");
+  // nonblank0: the firmware's blank check (it stops at the first 64 bytes that aren't blank, so it's not a total)
+  say("record: the board didn't start" + (S.st.nonblank0 ? ": its first " + (blankCheck() >> 10) + " KB isn't blank" : "") +
+      ". Export, then erase first", "bad");
 }
 
 async function doRename(uidAtConfirm, name) {
