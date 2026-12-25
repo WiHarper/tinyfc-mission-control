@@ -238,8 +238,9 @@
 
   // firmware v6+: what the shadow flight logic and Kalman filter decided, in one line (null before v6);
   // the same text as decode_log.py's shadow_line()
-  const NOFIRE_WHY = { 1: "after an unexpected reset", 2: "below 30 m" };
-  const SAFE_WHY = { 1: "launch before it was ready", 2: "barometer gap in flight", 3: "a sensor failed its check at boot" };
+  const NOFIRE_WHY = { 1: "after an unexpected reset", 2: "below 30 m", 3: "landed before the fire delay ran out" };
+  const SAFE_WHY = { 1: "launch before it was ready", 2: "barometer gap in flight", 3: "a sensor failed its check at boot",
+                     4: "accelerometer gap in flight", 5: "barometer stuck in flight" };
   const FL_STATES = ["INIT", "PAD", "BOOST", "COAST", "DESCENT", "LANDED", "SAFE"];
   // a height event's arg in metres: int16 decimetres in v6, uint16 from v7 (logfmt.h)
   const dmM = (a, fw) => (fw >= 7 || a < 32768 ? a : a - 65536) / 10;
