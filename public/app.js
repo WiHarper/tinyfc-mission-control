@@ -34,6 +34,7 @@ const SLOT_SIZE = 0x1FF800, NUM_SLOTS = 2;           // firmware v3; v4 says its
 // how much of the flash the firmware checks blank before it records (logger.h BLANK_CHECK): 128 KB from v7, 4 KB before
 const blankCheck = () => S.st && S.st.fw_version >= 7 ? 0x20000 : 4096;
 const v4 = () => !!(S.st && S.st.fw_version >= 4);
+const v7 = () => !!(S.st && S.st.fw_version >= 7);
 function layout() {                                   // [number of slots, slot size]
   const st = S.st;
   if (v4() && (st.num_slots === 1 || st.num_slots === 2) && st.slot_size > 0 && st.slot_size <= 0x400000) return [st.num_slots, st.slot_size];
@@ -150,6 +151,10 @@ async function readLive() {
   const b = await rd(S.logAddr, 4 * LOG_FIELDS.length);
   if (u32(b, 0) !== LOG_MAGIC) return;
   for (const f of LIVE_FIELDS) S.st[f] = i32(b, 4 * LOG_FIELDS.indexOf(f));
+  // this board's IMU rate (935-947 Hz), from live_count over at least 5 s: the bench timer's "of 120 s"
+  const now = performance.now(), c = S.st.live_count;
+  if (!S.rate || S.rate.uid !== S.uid || c < S.rate.c) S.rate = { uid: S.uid, t: now, c };
+  else if (now - S.rate.t > 5000) S.imuHz = (c - S.rate.c) / ((now - S.rate.t) / 1000);
   feedAttitude();
   renderLive();
 }
@@ -183,14 +188,24 @@ async function request(cmd, arg0 = 0, arg1 = 0, key = 0, want = 0, timeoutMs = 1
   }
   // never reuse a sequence number, nor one a request still pending on the board uses (another tool's, say)
   const seq = S.seq = ((Math.max(h.done_seq, h.req_seq, S.seq) + 1) >>> 0) || 1;
-  for (const [off, v] of [[8, cmd], [12, arg0], [16, arg1], [20, key], [4, seq]]) await wr(S.mbAddr + off, v);
+  for (const [off, v] of [[8, cmd], [12, arg0], [16, arg1], [20, key]]) await wr(S.mbAddr + off, v);
+  await wr(S.mbAddr + 4, seq);
   const t0 = Date.now();
+  try {
+    return await answer(hdr, seq, cmd, want, timeoutMs, t0);
+  } catch (e) { e.written = true; throw e; }       // the request went out: the board may have done it
+}
+async function answer(hdr, seq, cmd, want, timeoutMs, t0) {
   for (;;) {
-    h = await hdr();
+    const h = await hdr();
     if (h.magic !== MB_MAGIC) { S.mbAddr = null; throw new Error("mailbox moved (board reset?)"); }
+    // the board reset meanwhile: its mailbox starts again from 0 (mbox_init), so no answer is coming
+    if (h.req_seq !== seq && h.req_seq < seq) throw new Error("the board reset before answering");
     if (h.done_seq === seq) {
       // v7 says which command it answered: a different one means this isn't our answer (another tool's request)
       if (h.done_cmd && h.done_cmd !== cmd) throw new Error("the board answered a different request (" + h.done_cmd + ", not " + cmd + ")");
+      // v7 always names the command; 0 means it read none: it reset between our writes, and saw only the number
+      if (v7() && h.done_cmd === 0) throw new Error("the board reset during the request");
       return { h, win: want ? await rd(S.mbAddr + HDR, want) : null };
     }
     if (Date.now() - t0 > timeoutMs) {
@@ -209,19 +224,28 @@ async function req(...args) {
   throw last;
 }
 
-// n flash bytes at addr, CRC-checked; a bad block is retried, and repeated bad blocks step the SWD clock down
+// n flash bytes at addr, CRC-checked; a bad block is retried, and repeated garbled blocks (the wiring) step the
+// SWD clock down. A busy or timed-out flash, or a board reset, is retried at the same clock; another board is final.
 async function flashRead(addr, n) {
   let last = "";
   for (let attempt = 1; attempt <= 8; attempt++) {
+    let garbled = false;
     try {
       const { h, win } = await request(CMD_READ, addr, n, 0, n, 10000);
-      // the board refused (busy recording, bad arguments): a clear answer, not a wiring problem; don't retry
-      if (h.status !== 0) { const e = new Error("read " + addr.toString(16) + ": " + (MB_STATUS[h.status] || h.status)); e.final = true; throw e; }
-      if (h.r_addr === addr && h.r_len === n && crc32(win) === h.r_crc32) { S.badBlocks = 0; return win; }
-      last = "CRC/address mismatch";
-    } catch (e) { if (e.final) throw e; last = e.message; }
-    S.badBlocks++;
-    if (S.badBlocks % 2 === 0) {
+      // the flash busy (6, 8): try again. Any other refusal (bad arguments): a clear answer; don't retry
+      if (h.status !== 0 && h.status !== 6 && h.status !== 8) {
+        const e = new Error("read " + addr.toString(16) + ": " + (MB_STATUS[h.status] || h.status)); e.final = true; throw e; }
+      if (h.status === 0 && h.r_addr === addr && h.r_len === n && crc32(win) === h.r_crc32) { S.badBlocks = 0; return win; }
+      if (h.status === 0) { last = "CRC/address mismatch"; garbled = true; }
+      else last = MB_STATUS[h.status];
+    } catch (e) {
+      if (e.final || e.unplugged) throw e;
+      last = e.message;
+      if (S.uid && await readUid().catch(() => S.uid) !== S.uid) {
+        const f = new Error("a different board answered: connect again"); f.final = true; throw f; }
+    }
+    if (garbled) S.badBlocks++;
+    if (garbled && S.badBlocks % 2 === 0) {
       const slower = SPEEDS.find(k => k < S.khz);
       if (slower) { S.khz = slower; S.link.swd = false; S.slowing = true; say("SWD clock now " + slower + " kHz", "warn"); }
     }
@@ -229,7 +253,7 @@ async function flashRead(addr, n) {
     if (attempt >= 2) say("block " + addr.toString(16).toUpperCase().padStart(6, "0") + ": " + last + " (try " + attempt + " of 8)", "warn");
     await sleep(50);
   }
-  throw new Error("block failed 8 times (" + last + "): check the wiring");
+  throw new Error("block failed 8 times (" + last + ")" + (last.startsWith("CRC") ? ": check the wiring" : ""));
 }
 
 // Whether a slot holds data, by the same test the firmware uses before it records: its first BLANK_CHECK bytes
@@ -261,7 +285,7 @@ async function readFlashInfo() {
 // What "exported" and the saved summary belong to: the recording itself (its header page's CRC, which covers its
 // start time and board ID), so a new recording never shows as an earlier one's. Firmware v3 (two slots): the slot.
 function recKey(k) {
-  const r = S.flash && S.flash.rec;
+  const r = k === 0 && S.flash && S.flash.rec;       // only slot 0 is peeked (no firmware has two slots)
   return S.uid + "/" + (r && r.id ? r.id : "slot" + k);
 }
 // what's on the flash, as one string: changes if a recording appears, goes or is replaced
@@ -280,7 +304,7 @@ function forgetBoard(uid) {
 async function peekRecording(base, size) {
   const n = Math.floor(size / 256), u16 = (b, i) => b[i] | b[i + 1] << 8;
   const first = await flashRead(base, 256);
-  if (u16(first, 0) !== 0x4654 || first[3] !== 1) return { unreadable: true };
+  if (u16(first, 0) !== 0x4654 || first[3] !== 1) return { unreadable: true, id: hex8(crc32(first)) };   // still its own key
   const rec = { id: hex8(crc32(first)), flight: u16(first, 4), source: first[16 + 41], battMv: u16(first, 16 + 24),
     tTrig: u32(first, 16 + 26) };
   let lo = 0, hi = n;                                  // page lo is written, page hi is blank (or past the end)
@@ -306,6 +330,7 @@ async function peekRecording(base, size) {
 
 // ---- actions
 async function doExport() {
+  await readFlashInfo();                              // the flash now: the keys and summary ID must be this recording's
   const stamp = timestamp(), name = boardName() || "unnamed", uid = S.uid;
   const [nSlots, slotSize] = layout();
   let used = 0;
@@ -369,6 +394,7 @@ async function doExport() {
   if (!used) say("nothing recorded on this board");
   if (S.retries) say(S.retries + " garbled block" + (S.retries > 1 ? "s were" : " was") + " caught by the CRC and read again" +
                      (S.retries > 20 ? ": the wiring is marginal" : ""), S.retries > 20 ? "warn" : "");
+  S.progress = "reading the flash"; render();
   try { await readFlashInfo(); }                     // the export itself is done: a failure here isn't an export failure
   catch (e) { if (!e.unplugged) say("couldn't re-read the flash after the export: " + e.message, "warn"); }
 }
@@ -394,16 +420,21 @@ async function doErase(c) {
     S.progress = "blank check";
     render();
     const all = layout()[0] * layout()[1];
-    const { h } = await req(CMD_BLANK, 0, all, 0, 0, 60000);
+    forgetBoard(c.uid);
+    let h;
+    try { ({ h } = await req(CMD_BLANK, 0, all, 0, 0, 60000)); }
+    catch (e) { say("blank check: no answer (" + e.message + "); the slots re-read when the board is back", "warn"); return; }
     const good = h.status === 0 && h.r_addr === 0 && h.r_len === all && h.r_value === 0;
     say("blank check: " + (good ? "all blank" : h.r_value + " bytes not erased"), good ? "ok" : "bad");
     if (good) say("ready to fly: unplug, then connect the battery", "ok");
-    forgetBoard(c.uid);
   }
+  S.progress = "reading the flash"; render();
   await readFlashInfo();
 }
 
-async function doTrigger() {
+async function doTrigger(uidAtClick) {
+  const st = await readStatus(), uid = await readUid();
+  if (uid !== uidAtClick || st.state !== BENCH) { say("record cancelled: not the same board in BENCH", "bad"); return; }
   const { h } = await request(CMD_TRIGGER, 0, 0, 0, 0, 5000);
   if (h.status !== 0) { say("record: " + (MB_STATUS[h.status] || h.status), "bad"); return; }
   // the board answers before its own blank check, and refuses silently if the flash isn't blank: watch it start
@@ -420,6 +451,12 @@ async function doRename(uidAtConfirm, name) {
   const st = await readStatus(), uid = await readUid();
   if (uid !== uidAtConfirm || st.state !== BENCH) { say("rename cancelled: not the same board in BENCH", "bad"); return; }
   if (S.mbAddr === null) await locate();
+  // a request still pending reads the window: wait it out before writing the name there (request() would too, later)
+  for (const t0 = Date.now(); ; await sleep(20)) {
+    const m = await rd(S.mbAddr, 28);
+    if (u32(m, 4) === u32(m, 24)) break;
+    if (Date.now() - t0 > 5000) { say("rename: the board is still busy with an earlier request; try again", "bad"); return; }
+  }
   const b = new Uint8Array(16);
   for (let i = 0; i < name.length; i++) b[i] = name.charCodeAt(i);
   for (let i = 0; i < 16; i += 4) await wr(S.mbAddr + HDR + i, u32(b, i));          // the name goes in the window
@@ -519,6 +556,7 @@ async function mainLoop(link) {
           S.confirm = null; S.renaming = null; }       // an open Erase or Rename was for the board before
         if (uid !== S.uid) say("connected to " + uid, "ok");   // a reconnect to the same board isn't news
         S.uid = uid;
+        S.lastFlashState = null;        // even the same board: it may have flown meanwhile, so read the flash again
       }
       if (jobs.length) {
         const [name, fn] = jobs.shift();
@@ -532,7 +570,10 @@ async function mainLoop(link) {
           if (!MAILBOX_STATES.includes(S.st.state)) throw new Error("the board is " + (STATE_NAMES[S.st.state] || S.st.state) + " now");
           await fn(); buzz(20);
         } catch (e) {
-          if (e.unplugged || S.link !== link) say(name + " stopped: the ST-Link was unplugged" + (name === "export" ? " (press Export again after reconnecting: it resumes)" : ""), "bad");
+          const gone = e.unplugged || S.link !== link || e.name === "NotFoundError" || e.name === "NetworkError";
+          const maybe = e.written && name !== "export" ? ": it may have been done; check before trying again" : "";
+          if (gone) say(name + " stopped: the ST-Link was unplugged" + (name === "export" ? " (press Export again after reconnecting: it resumes)" : maybe), "bad");
+          else if (maybe) say(name + ": no clear answer (" + e.message + ")" + maybe, "warn");
           else { say(name + " failed: " + e.message, "bad"); if (name === "export") say("press Export again: it resumes where it stopped", "warn"); }
         }
         await keepAwake(false);
@@ -558,6 +599,7 @@ async function mainLoop(link) {
       if (S.link !== link) break;
       S.error = e.message; S.st = null; S.link.swd = false; S.logAddr = S.mbAddr = null;
       S.confirm = null; S.renaming = null;          // no status: an open Erase or Rename can't be trusted any more
+      S.flash = null; S.lastFlashState = null;      // nor what the flash held: read it again once the board is back
       render();
       await sleep(1000);
     }
@@ -598,7 +640,11 @@ function dropDevice(why) {
 let wakeLock = null;
 async function keepAwake(on) {
   if (!on) { if (wakeLock) wakeLock.release().catch(() => {}); wakeLock = null; return; }
-  try { wakeLock = navigator.wakeLock ? await navigator.wakeLock.request("screen") : null; } catch (_) { wakeLock = null; }
+  let lock = null;
+  try { lock = navigator.wakeLock ? await navigator.wakeLock.request("screen") : null; } catch (_) {}
+  if (!S.busy) { if (lock) lock.release().catch(() => {}); return; }   // the job ended while it was being granted
+  if (wakeLock && wakeLock !== lock) wakeLock.release().catch(() => {});
+  wakeLock = lock;
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && S.busy) keepAwake(true); });
 
@@ -652,6 +698,8 @@ function say(msg, cls) {
   $("logMore").hidden = n <= 6;
   if (!$("log").classList.contains("all")) $("logMore").textContent = "Show all " + n;
 }
+// the status and alert regions are read out when they change: write them only when the text does
+function setText(el, s) { if (el.textContent !== s) el.textContent = s; }
 function row(label, value, cls) { return "<div class='row'><span>" + label + "</span><span class='" + (cls || "") + "'>" + value + "</span></div>"; }
 function esc(s) { return String(s).replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]); }
 
@@ -759,7 +807,7 @@ function hero(st) {
     case BOOT: return { tone: "busy", title: "Starting up", sub: "checking the flash" };
     case ARMED: return { tone: "ok", title: "Armed", sub: "recording starts at 2 g for 0.1 s, or a 10 m climb" };
     case RECORDING: {
-      const sec = st.imu_samples / 947, bench = st.trig_source === 3;
+      const sec = st.imu_samples / (S.imuHz || 941), bench = st.trig_source === 3;
       return { tone: "rec", title: "Recording", pct: bench ? Math.min(100, sec / 1.2) : undefined,
         sub: (bench ? Math.floor(sec) + " of 120 s" : Math.floor(sec) + " s") + " \u00B7 " + (st.pages_written * 256 / 1048576).toFixed(1) + " MB" };
     }
@@ -863,7 +911,7 @@ function render() {
   $("uid").textContent = S.uid ? "ID " + S.uid : linked ? S.link.version + ": no answer from a board yet" : "Connect an ST-Link with a TinyFC on it";
   $("state").hidden = !st;
   if (st) { $("state").textContent = STATE_NAMES[st.state] || st.state; $("state").className = STATE_CLASS[st.state] || ""; }
-  $("err").textContent = S.error || "";
+  setText($("err"), S.error || "");
 
   // side: the status block, the recording on the flash, the board
   const hb = hero(st);
@@ -871,14 +919,14 @@ function render() {
     $("hero").classList.remove("changed"); void $("hero").offsetWidth; $("hero").classList.add("changed");
   }
   $("hero").dataset.tone = hb.tone;
-  $("heroText").textContent = hb.title;
+  setText($("heroText"), hb.title);
   setRing($("heroDot"), hb.pct);
   // phone, Live tab: the same thing as a small pill over the 3D view while a job or a recording runs
   const pill = (hb.tone === "busy" || hb.tone === "rec") && !!S.link;
   $("pill").hidden = !pill;
   if (pill) { setRing($("pill").firstChild, hb.pct === undefined ? 100 : hb.pct); $("pillText").textContent = hb.title + (hb.sub ? " \u00B7 " + hb.sub : ""); }
   $("badgeRec").hidden = hb.subTone !== "warn";
-  $("heroSub").textContent = hb.sub || "";
+  setText($("heroSub"), hb.sub || "");
   $("heroSub").className = hb.subTone || "";
   $("heroBar").hidden = hb.pct === undefined;
   if (hb.pct !== undefined) $("heroBar").firstChild.style.width = hb.pct + "%";
@@ -901,7 +949,7 @@ function render() {
   $("disconnect").hidden = !linked;
   $("export").disabled = !ready;
   $("erase").disabled = !(ready && st.state === BENCH);
-  $("record").disabled = !(ready && st.state === BENCH && blank);
+  $("record").disabled = !(ready && st.state === BENCH && blank && st.fault !== 3);   // fault 3: the board refuses
   $("axesBtn").disabled = !(ready && (v5() ? st.state === BENCH : [ARMED, DONE, BENCH].includes(st.state)));
   $("zero").disabled = !(st && LIVE_STATES.includes(st.state));
   $("rename").disabled = !(ready && st.state === BENCH && v4());
@@ -925,7 +973,7 @@ $("connect").onclick = async () => {
 $("disconnect").onclick = () => { if (S.link) { S.wantDisconnect = true; jobs = []; S.confirm = null; render(); } };
 function queue(name, fn) { if (S.queued || S.busy) return; S.queued = name; jobs.push([name, fn]); buzz(10); render(); }
 $("export").onclick = () => queue("export", doExport);
-$("record").onclick = () => queue("record", doTrigger);
+$("record").onclick = () => { const uid = S.uid; queue("record", () => doTrigger(uid)); };
 $("axesBtn").onclick = () => { const uid = S.uid; queue("axis setup", () => doAxes(uid)); };
 $("zero").onclick = () => { S.zeroAlt = null; renderLive(); };
 $("resetHeading").onclick = () => { if (att.ready) { att.resetHeading(...headingAxes()); if (view) view.setAttitude(att.q); renderLive(); } };

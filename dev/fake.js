@@ -30,9 +30,18 @@
   const crc32 = b => { let c = 0xFFFFFFFF; for (const x of b) c = crcT[(c ^ x) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
 
   function serve() {                    // the firmware's mailbox handler, run when a new sequence number appears
+    if (FAKE.stuck || FAKE.dead) return;                       // a stuck or unpowered board never answers
+    if (FAKE.busyUntil && performance.now() < FAKE.busyUntil) { setTimeout(serve, 20); return; }   // the main loop is stalled
+    if (mb(4) === mb(24)) return;
     const cmd = mb(8), a0 = mb(12), a1 = mb(16), key = mb(20), seq = mb(4);
-    FAKE.requests++;
+    FAKE.requests++; (FAKE.log = FAKE.log || []).push([cmd, a0, a1]);
     let status = 0;
+    const stt = dvR.getInt32(LOG - 0x20000000 + 4 * F.indexOf("state"), true);
+    // main.c's rules: RECORD/FLUSH refuse all; PAD (ARMED): reads + trigger, BLANK refused; DONE: reads only
+    if (FAKE.strict !== false && (stt === 2 || stt === 3 || stt === 0)) { if (stt === 0) { setTimeout(serve, 50); return; } setMb(28, 8); setMb(60, cmd); setMb(24, seq); return; }
+    const allowErase = stt === 5, allowTrig = stt === 5 || stt === 1;
+    if (FAKE.strict !== false && ((cmd === 3 && allowTrig && !allowErase) || ([4, 6, 7].includes(cmd) && !allowErase) || (cmd === 5 && !allowTrig))) {
+      setMb(28, 8); setMb(60, cmd); setMb(24, seq); return; }
     setMb(32, a0); setMb(36, a1);
     if (cmd === 1) { setMb(44, 0xC84016); setMb(52, 0); }
     else if (cmd === 2) {
@@ -43,13 +52,15 @@
     } else if (cmd === 3) { let n = 0; for (let i = a0; i < a0 + a1; i++) if (FLASH[i] !== 0xFF) n++; setMb(44, n); }
     else if (cmd === 4) {
       if (key !== 0xE7A5E000) status = 3;
-      else { FLASH.fill(0xFF); FAKE.erased = true; setMb(48, 4950); setMb(56, 21000); }   // batt_mv, busy_ms
+      else if (FAKE.eraseMs && !FAKE._erasing) { FAKE._erasing = true; FAKE.busyUntil = performance.now() + FAKE.eraseMs; FLASH.fill(0xFF, 0, 0x200000); setTimeout(serve, 20); return; }
+      else { FAKE._erasing = false; FLASH.fill(0xFF); FAKE.erased = true; setMb(48, 4950); setMb(56, FAKE.eraseMs || 21000); }   // batt_mv, busy_ms
     } else if (cmd === 5) {
       // as main.c: the request is answered OK at once; the recording starts only if the first BLANK_CHECK bytes are
       // blank (128 KB from v7), and otherwise the board refuses silently (slot_nonblank[0] says why)
       let n = 0;                                   // stops at the first 64 bytes that aren't blank, like recorder.c
       for (let a = 0; a < (FW >= 7 ? 0x20000 : 4096) && !n; a += 64) for (let i = a; i < a + 64; i++) n += FLASH[i] !== 0xFF;
       setLog("nonblank0", n);
+      if (FAKE.getLog("fault") === 3) n = 0, FAKE.refusedFault = true; else
       if (!n) { FAKE.triggered = true; FAKE.recStart = performance.now(); setLog("state", 2); setLog("trig_source", 3); setLog("stop_reason", 0); }
     }
     else if (cmd === 6) {
@@ -61,7 +72,7 @@
         new Set([0, 1, 2].map(k => (a0 >>> 8 * k) & 3)).size === 3);
       if (key !== 0x4E414D45) status = 3; else if (!ok) status = 2; else setLog("mount", a0 | 0);
     } else status = 1;
-    setMb(28, status); setMb(60, cmd); setMb(24, seq);
+    setMb(28, status); setMb(60, FW >= 7 ? cmd : 0); setMb(24, seq);
   }
 
   // a bench recording as the firmware does it: RECORDING for FAKE.recSeconds (120 s like the real one unless a test
@@ -83,10 +94,16 @@
     constructor(dev) { this.dev = dev; this.name = "fake ST-Link"; this.version = "fake ST-Link V2-1 J40"; this.swd = false; }
     async open() {}
     async targetVolts() { return 3.29; }
-    async connect() { this.swd = true; return 0x0BC11477; }
+    async connect() { await new Promise(r => setTimeout(r, FAKE.slowMs || 1));
+      if (FAKE.unplugged) throw new DOMException("The device was disconnected.", "NotFoundError");
+      if (FAKE.wiresOff || FAKE.dead) throw new Error("no board answering over SWD (status 0x9)");
+      this.swd = true; FAKE.connects = (FAKE.connects || 0) + 1; return 0x0BC11477; }
     async read(addr, len) {
-      await new Promise(r => setTimeout(r, 1));
+      await new Promise(r => setTimeout(r, FAKE.slowMs || 1));
+      if (FAKE.unplugged) throw new DOMException("Failed to execute 'transferOut' on 'USBDevice': The device was disconnected.", "NotFoundError");
       if (!this.swd) throw new Error("not connected");
+      if (FAKE.wiresOff || FAKE.dead) { this.swd = false; throw new Error("SWD read at " + addr.toString(16) + " failed (status 0x14)"); }
+      if (FAKE.onRead) FAKE.onRead(addr, len);
       if (addr >= 0x1FFF7550 && addr < 0x1FFF7560) return UIDB.slice(addr - 0x1FFF7550, addr - 0x1FFF7550 + len);
       if (addr >= 0x20000000) {
         benchRecording();
@@ -116,12 +133,21 @@
       throw new Error("SWD read at " + addr.toString(16) + " failed (status 0x14)");
     }
     async write32(addr, v) {
+      if (FAKE.unplugged) throw new DOMException("The device was disconnected.", "NotFoundError");
       if (!this.swd) throw new Error("not connected");
+      if (FAKE.wiresOff || FAKE.dead) { this.swd = false; throw new Error("SWD write failed (status 0x14)"); }
+      if (FAKE.onWrite) FAKE.onWrite(addr, v);
       dvR.setUint32(addr - 0x20000000, v >>> 0, true);
       if (addr === MB + 4) setTimeout(serve, 3);
     }
     async close() {}
   }
+  // test helpers: setLog, a board reset (RAM re-initialised, mailbox counters 0), another board's ID
+  FAKE.setLog = setLog; FAKE.getLog = f => dvR.getInt32(LOG - 0x20000000 + 4 * F.indexOf(f), true);
+  FAKE.mb = mb; FAKE.setMb = setMb; FAKE.UIDB = UIDB; FAKE.crc32 = crc32;
+  FAKE.reset = (state = 5) => { for (let i = 0; i < 16; i++) setMb(4 * i, 0); dvR.setUint32(MB - 0x20000000, 0x584F424D, true);
+    setLog("state", state); FAKE.recStart = null; FAKE.busyUntil = 0; FAKE._erasing = false; };
+  FAKE.setUid = words => words.forEach((w, i) => new DataView(UIDB.buffer).setUint32(4 * i, w, true));
   Fake.FILTERS = Real.FILTERS; Fake.u32 = Real.u32; Fake.hex8 = Real.hex8;
   window.StLink = Fake;
 })();
