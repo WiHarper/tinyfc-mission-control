@@ -14,7 +14,7 @@
     "p_raw", "t_raw", "batt_mv_now", "live_count", "fw_version", "fw_crc", "fw_size", "uid0", "uid1", "uid2",
     "num_slots", "slot_size", "false_starts", "stop_reason", "reset_flags", "spi_timeouts", "adc_timeouts",
     "name0", "name1", "name2", "name3", "mount", "fl_state", "fl_agl_cm", "kf_h_cm", "kf_v_cms", "fl_axial_mg",
-    "build_flags", "baro_bad"];
+    "build_flags", "baro_bad", "imu_fifo_max"];
   const setLog = (f, v) => dvR.setInt32(LOG - 0x20000000 + 4 * F.indexOf(f), v, true);
   setLog("magic", 0x10C6E401); setLog("state", 5); setLog("batt_mv_boot", 4950); setLog("recordings", 0);
   setLog("fw_version", FW); setLog("num_slots", 1); setLog("slot_size", 0x3FF000); setLog("stop_reason", 1);   // LOG_SLOT

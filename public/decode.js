@@ -466,7 +466,7 @@
     return { text: out.join("\n"), ok, lines, bench, problems };
   }
 
-  // ---- files, exactly as decode_log.py's write_csvs() and write_burnout() write them (tinyfc.py's layout)
+  // ---- files, exactly as decode_log.py's write_csvs() and write_burnout() write them
 
   // Python's "%.<d>f": the exact value of the double, rounded half to even, and a minus sign kept on -0.
   // toFixed() rounds exact ties up instead; ties happen (a pressure ending in .0625 Pa at 3 decimals), so

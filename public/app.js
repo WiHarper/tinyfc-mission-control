@@ -15,9 +15,10 @@ const LOG_FIELDS = ["magic", "state", "fault", "slot", "flight", "batt_mv_boot",
   "name0", "name1", "name2", "name3",
   "mount",                                             // v5: the mounting, kept on the board (encoding: mountWord)
   "fl_state", "fl_agl_cm", "kf_h_cm", "kf_v_cms", "fl_axial_mg",    // v6: the shadow flight logic and Kalman filter
-  "build_flags", "baro_bad"];                                          // v7: test build mark, rejected barometer samples
+  "build_flags", "baro_bad",                                           // v7: test build mark, rejected barometer samples
+  "imu_fifo_max"];                                                     // v7 from 2026-12-25: the IMU FIFO's fullest (margin)
 // how many of those words each firmware's status block has (the words after it are other variables)
-function fieldCount(fw) { return fw >= 7 ? 55 : fw >= 6 ? 53 : fw >= 5 ? 48 : fw >= 4 ? 47 : 36; }
+function fieldCount(fw) { return fw >= 7 ? 56 : fw >= 6 ? 53 : fw >= 5 ? 48 : fw >= 4 ? 47 : 36; }
 const BUILD_TEST = 2;                                  // logger.h BUILD_FLAGS: a test build, not for flying
 // fields that change only on events, so two quick reads must agree on them (a bad cable can flip bits unseen)
 const STABLE = ["magic", "state", "fault", "slot", "flight", "batt_mv_boot", "vdda_mv_boot", "nonblank0", "nonblank1",
@@ -68,7 +69,7 @@ const MB_FIELDS = ["magic", "req_seq", "cmd", "arg0", "arg1", "key", "done_seq",
 const MB_STATUS = { 0: "ok", 1: "bad command", 2: "bad arguments", 3: "refused: wrong key", 4: "refused: not on USB 5 V",
   5: "refused: flash protection bits set", 6: "flash timeout", 7: "flash command failed",
   8: "refused: board busy, or not allowed in this mode" };
-// board names for firmware v3 (v4 boards carry their own), from logger/tools/boards.json
+// board names for firmware v3 (v4 boards carry their own)
 const BOARDS = {
   "007D0040-53465006-20353446": "Eagle", "002B003F-53465006-20353446": "Intrepid",
   "006C0041-53465006-20353446": "Challenger", "003B003F-53465006-20353446": "Antares",
@@ -123,7 +124,7 @@ async function rd(addr, len) { await ensureSwd(); return S.link.read(addr, len);
 async function wr(addr, v) { await ensureSwd(); return S.link.write32(addr, v); }
 
 // the board ID, read so a bad cable can't give a wrong one: two reads must match and the wafer lot number
-// (bytes 5-11, ASCII in ST's ID layout) must be printable. Same rule as read_uid() in tinyfc.py.
+// (bytes 5-11, ASCII in ST's ID layout) must be printable. Same rule as tfc.py.
 async function readUid() {
   for (let i = 0; i < 3; i++) {
     const a = await rd(UID_ADDR, 12), b = await rd(UID_ADDR, 12);
@@ -405,13 +406,13 @@ async function doErase(c) {
   S.st = st;
   await readFlashInfo();                             // the flash now, against what the confirmation showed
   if (flashSig() !== c.sig) { say("erase cancelled: the flash changed since you confirmed (a new recording?). Look, then erase again", "bad"); return; }
-  S.progress = "erasing the whole flash (up to 30 s)";
+  S.progress = "erasing the whole flash (about 12 s, up to 60 s)";
   render();
   let r;
   try { r = await request(CMD_ERASE, 0, 0, ERASE_KEY, 0, 90000); }   // never retried automatically
   catch (e) {
     forgetBoard(c.uid);              // it may have erased: what was exported is no longer known to be on the board
-    say("erase: no clear answer (" + e.message + "). The chip may still be erasing: wait 30 s; the slots re-read when it's back", "warn");
+    say("erase: no clear answer (" + e.message + "). The chip may still be erasing: wait a minute; the slots re-read when it's back", "warn");
     return;
   }
   const ok = r.h.status === 0;
@@ -498,7 +499,7 @@ function noseWords(nose) {
 }
 
 // axis setup: stand the rocket (board in its sled) nose-up and still; the axis reading about +1 g or -1 g is the
-// rocket's long axis. Same rule as tinyfc.py.
+// rocket's long axis. Same rule as tfc.py.
 async function doAxes(uidAtConfirm) {
   const st = await readStatus(), a = [st.acc_x, st.acc_y, st.acc_z];
   const k = [0, 1, 2].reduce((m, i) => Math.abs(a[i]) > Math.abs(a[m]) ? i : m, 0);
@@ -884,7 +885,7 @@ function recordingSection(st) {
   if (!r || r.unreadable) return row("Contents", "not a TinyFC recording", "warn");
   let h = row("Flight", "#" + r.flight);
   h += row("Started by", (SOURCES[r.source] || "source " + r.source) + (r.resumed ? ", resumed after a reset" : ""), r.resumed ? "warn" : "");
-  if (r.seconds !== undefined) h += row("Length", r.seconds.toFixed(1) + " s" + (r.source === 3 ? "" : " from launch"));
+  if (r.seconds !== undefined) h += row("Length", r.seconds.toFixed(1) + " s" + (r.source === 3 ? "" : " from the trigger"));
   let end = !r.ended ? "didn't finish (power lost?)" : r.full ? "flash full" :
     st.recordings && st.stop_reason ? STOP_REASONS[st.stop_reason] || "code " + st.stop_reason :
     r.source === 3 ? "timer (bench)" : "finished normally";
