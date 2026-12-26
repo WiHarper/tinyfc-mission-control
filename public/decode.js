@@ -317,7 +317,8 @@
   // the same text as decode_log.py's shadow_line()
   const NOFIRE_WHY = { 1: "after an unexpected reset", 2: "below 30 m", 3: "landed before the fire delay ran out" };
   const SAFE_WHY = { 1: "launch before it was ready", 2: "barometer gap in flight", 3: "a sensor failed its check at boot",
-                     4: "accelerometer gap in flight", 5: "barometer stuck in flight" };
+                     4: "accelerometer gap in flight", 5: "barometer stuck in flight",
+                     6: "no apogee call in time (a flight below 30 m)", 7: "no burnout in time" };
   const FL_STATES = ["INIT", "PAD", "BOOST", "COAST", "DESCENT", "LANDED", "SAFE"];
   // a height event's arg in metres: int16 decimetres in v6, uint16 from v7 (logfmt.h)
   const dmM = (a, fw) => (fw >= 7 || a < 32768 ? a : a - 65536) / 10;
