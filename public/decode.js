@@ -550,7 +550,7 @@
     for (const r of f.records) if (r[0] === "event" && (r[2] === 1 || r[2] === 3)) L.push(pyFixed(sec(r[1]), 6) + ",launch,,");
     out["events.csv"] = L.join("\n") + "\n";
     out["meta.json"] = JSON.stringify({ id, title,
-      subtitle: "TinyFC Rev A logger: IMU " + pyFixed(rows.rate || 0, 0) + " Hz (+/-32 g, +/-4000 dps), barometer 100 Hz",
+      subtitle: "TinyFC Rev 1 logger: IMU " + pyFixed(rows.rate || 0, 0) + " Hz (+/-32 g, +/-4000 dps), barometer 100 Hz",
       rocket: COSMIC_CARGO,
       notes: ["IMU axes mapped to the rocket frame as x,y,z = " + axes.join(",") + " (chip axes).",
               "About 0.5 s of data from before the start is kept."].concat(notes || []) }, null, 2);

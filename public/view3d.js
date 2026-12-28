@@ -2,7 +2,7 @@
 // attitude; three.js is y-up, so everything sits in one group turned -90 deg about x.
 // Rocket: Cosmic Cargo's dimensions (424 mm, 24.8 mm body, three trapezoid fins), drawn in rocket axes (nose +z)
 // and turned into chip axes with the mounting from Axis setup.
-// Board: TinyFC V2 Rev A to scale (16.8 x 12.4 x 1.6 mm, parts at their KiCad positions), enlarged 20x so it fills
+// Board: TinyFC Rev 1 to scale (16.8 x 12.4 x 1.6 mm, parts at their KiCad positions), enlarged 20x so it fills
 // the view like the rocket does. Chip axes on the board: +x toward the J1/J3 header (measured: nose-up in the sled,
 // header down, chip -x reads +1 g); z out of the IMU's package, which is on the bottom side, so z points out of
 // the bottom face; y completes the right-handed set. The y and z signs follow from the IMU being on the bottom and
@@ -53,7 +53,7 @@
     return g;
   }
 
-  // TinyFC V2 Rev A: outline and parts from tinyfc-hardware (KiCad positions, mm, board centre at the origin)
+  // TinyFC Rev 1: outline and parts from tinyfc-hardware (KiCad positions, mm, board centre at the origin)
   const BOARD = { w: 16.82, h: 12.35, t: 1.6, cx: 144.29, cy: -70.495 };
   const PARTS = [  // name, x, y (KiCad position file, y already up), rotation, side, w, h, height, colour
     ["U1", 142.8, -68.745, 180, "B", 4.0, 4.0, 0.55, 0x1b1b1d],      // STM32C071, UFQFPN28
