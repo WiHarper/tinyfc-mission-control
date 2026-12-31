@@ -1,34 +1,86 @@
-// Offline support: keep the app's files so it opens with no signal (a launch site). Network first, so a new
-// version is picked up whenever there is a connection; the cached copy is used when offline or when the network
-// takes more than 3 s (weak signal at a launch site). That choice is made once per page load, on the page itself,
-// and its files follow it, so one load never mixes a new app.js with an old decode.js. "no-cache" skips the
-// browser's HTTP cache, so the files come from the latest deploy rather than whatever the browser kept
-// (Cloudflare's caching is set in _headers).
+// sw.js: the service worker. It keeps the app's files so the app opens with no signal, for example
+// at a launch site.
+// The page comes from the network first, so a new version loads whenever there is a connection.
+// The cached copy is used when the network fails or takes more than 3 s (a weak signal).
+// The page makes that choice once per load, and its files follow it. So one load never mixes a new
+// app.js with an old decode.js.
+// "no-cache" skips the browser's HTTP cache, so the files come from the latest deploy. _headers sets
+// Cloudflare's caching.
 const CACHE = "tinyfc-v18";
-const FILES = ["./", "index.html", "theme.js", "style.css", "app.js", "stlink.js", "decode.js", "zip.js", "attitude.js", "view3d.js", "vendor/three.js",
-  "vendor/fonts.css", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
-self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });
-self.addEventListener("activate", e => {
-  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))));
-  self.clients.claim();
+const FILES = [
+    "./", "index.html", "theme.js", "style.css", "app.js", "stlink.js", "decode.js", "zip.js",
+    "attitude.js", "view3d.js", "vendor/three.js", "vendor/fonts.css", "manifest.webmanifest",
+    "icon-192.png", "icon-512.png",
+];
+const NETWORK_WAIT_MS = 3000;
+
+self.addEventListener("install", event => {
+    event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(FILES)));
+    self.skipWaiting();
 });
-let fromCache = false;                                // this page load's choice (set by the page request)
-self.addEventListener("fetch", e => {
-  if (e.request.method !== "GET") return;
-  const cached = () => caches.match(e.request, { ignoreSearch: true });
-  const fetchNet = () => fetch(e.request, { cache: "no-cache" }).then(r => {
-    if (r.ok) { const copy = r.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); }
-    return r;
-  });
-  if (e.request.mode === "navigate") {                // the page: network, unless it fails or takes over 3 s
-    const net = fetchNet(), netOr = net.then(r => r, () => "cache");
-    const slow = new Promise(res => setTimeout(res, 3000)).then(cached).then(r => r ? "cache" : netOr);   // nothing cached: wait
-    e.respondWith(Promise.race([netOr, slow]).then(r => {
-      fromCache = r === "cache";
-      return fromCache ? cached().then(c => c || net) : r;
-    }));
-    return;
-  }
-  // its files: from the same place as the page (the network falls back to the cache only if it fails outright)
-  e.respondWith(fromCache ? cached().then(c => c || fetchNet()) : fetchNet().catch(() => cached()));
+
+self.addEventListener("activate", event => {
+    // Delete the caches of older versions.
+    const deleteOld = caches.keys().then(keys => {
+        const old = keys.filter(key => key !== CACHE);
+        return Promise.all(old.map(key => caches.delete(key)));
+    });
+    event.waitUntil(deleteOld);
+    self.clients.claim();
+});
+
+// This page load's choice. The request for the page sets it.
+let fromCache = false;
+
+self.addEventListener("fetch", event => {
+    const request = event.request;
+    if (request.method !== "GET") {
+        return;
+    }
+
+    function cached() {
+        return caches.match(request, { ignoreSearch: true });
+    }
+
+    function fetchAndKeep() {
+        return fetch(request, { cache: "no-cache" }).then(response => {
+            if (response.ok) {
+                const copy = response.clone();
+                caches.open(CACHE).then(cache => cache.put(request, copy));
+            }
+            return response;
+        });
+    }
+
+    if (request.mode === "navigate") {
+        // The page: the network, unless it fails or takes more than 3 s.
+        const network = fetchAndKeep();
+        const networkOrCache = network.then(response => response, () => "cache");
+        // After 3 s, use the cache. With nothing cached, keep waiting for the network.
+        const slow = new Promise(resolve => setTimeout(resolve, NETWORK_WAIT_MS))
+            .then(cached)
+            .then(response => {
+                if (response) {
+                    return "cache";
+                }
+                return networkOrCache;
+            });
+
+        event.respondWith(Promise.race([networkOrCache, slow]).then(winner => {
+            fromCache = (winner === "cache");
+            if (fromCache) {
+                return cached().then(response => response || network);
+            }
+            return winner;
+        }));
+        return;
+    }
+
+    // The page's files come from the same place as the page. From the network, they fall back to the
+    // cache only if the request fails.
+    if (fromCache) {
+        event.respondWith(cached().then(response => response || fetchAndKeep()));
+    } else {
+        event.respondWith(fetchAndKeep().catch(() => cached()));
+    }
 });

@@ -1,581 +1,1433 @@
-// TinyFC log decoder and flight summary: a line-by-line port of decode(), flight_summary() and the file writers in
-// tinyfc-firmware/logger/tools/decode_log.py. Keep the two in step: tinyfc-firmware/logger/tools/check_seams.py decodes
-// every committed recording with both and compares what they write.
+// decode.js: the log decoder, the flight summary and the export files. It is a line-by-line port of
+// decode(), flight_summary() and the file writers in tinyfc-firmware/logger/tools/decode_log.py.
+// Keep the two in step. tinyfc-firmware/logger/tools/check_seams.py decodes every committed
+// recording with both and compares the files they write.
+// app.js uses it. Node can load it too, for check_seams.py.
 "use strict";
 (function (root) {
-  const PAGE = 256, HDR = 16, MAGIC = 0x4654;
-  const ACC_G_PER_LSB = 0.000976, GYR_DPS_PER_LSB = 0.140;
+    const PAGE_SIZE = 256;
+    const HEADER_SIZE = 16;
+    const PAGE_MAGIC = 0x4654;
+    const ACC_G_PER_LSB = 0.000976;
+    const GYR_DPS_PER_LSB = 0.140;
 
-  function crc16(d, crc) {
-    for (let i = 0; i < d.length; i++) {
-      crc ^= d[i] << 8;
-      for (let k = 0; k < 8; k++) crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xFFFF : (crc << 1) & 0xFFFF;
-    }
-    return crc;
-  }
-  const hex8 = n => (n >>> 0).toString(16).toUpperCase().padStart(8, "0");
-  const hex6 = n => n.toString(16).toUpperCase().padStart(6, "0");
+    // Page types (logfmt.h)
+    const PAGE_HEADER = 1;
+    const PAGE_DATA = 2;
+    const PAGE_END = 3;
+    // Record types (logfmt.h)
+    const REC_IMU = 1;
+    const REC_BARO = 2;
+    const REC_STATUS = 3;
+    const REC_EVENT = 4;
+    // Event codes (logfmt.h)
+    const EV_TRIGGER = 1;
+    const EV_BENCH_TRIGGER = 3;
+    const EV_RESUMED = 4;
+    // Trigger sources (logger.h)
+    const SOURCE_BARO = 2;
+    const SOURCE_PC = 3;
 
-  function parseHeader(dv, o, used) {
-    if (used < 42) return {};                            // shorter than any version writes: read nothing from it
-    const d = { fw_version: dv.getUint16(o, true), build_flags: dv.getUint16(o + 2, true), source: dv.getUint8(o + 41),
-                trig_t_us: dv.getUint32(o + 26, true) };
-    if (used >= 62) d.uid = [0, 4, 8].map(k => hex8(dv.getUint32(o + 46 + k, true))).join("-");
-    if (used >= 66) d.mount = dv.getUint32(o + 62, true);                    // v6
-    if (used >= 70) { const cm = dv.getInt32(o + 66, true); if (cm !== -(2 ** 31)) d.pad_alt_m = cm / 100; }   // v7
-    return d;
-  }
-  const BUILD_TEST = 2;                                  // logger.h: a test build, not for flying
-  const SLED_AXES = ["+y", "-z", "-x"];                  // what the firmware assumes if the mounting was never set
-  // the mounting word (boardname.h) -> ["+y", "-z", "-x"]; null if never set, malformed or a mirror image
-  function mountAxes(w) {
-    if (!w || w >>> 24) return null;
-    const ax = [];
-    for (let k = 0; k < 3; k++) {
-      const b = (w >>> (8 * k)) & 0xFF;
-      if (!(b & 0x80) || (b & 0x7B) !== (b & 3) || (b & 3) > 2) return null;
-      ax.push((b & 4 ? "-" : "+") + "xyz"[b & 3]);
-    }
-    return isRotation(ax) ? ax : null;
-  }
-  // a mirrored set of axes would flip the gyro's signs: only rotations (determinant +1)
-  function isRotation(ax) {
-    const m = ax.map(a => { const r = [0, 0, 0]; r["xyz".indexOf(a[a.length - 1])] = a[0] === "-" ? -1 : 1; return r; });
-    if (new Set(ax.map(a => a[a.length - 1])).size !== 3) return false;
-    return m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
-           m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]) === 1;
-  }
-  // the mounting the recording was made with (v6+: the header has it; 0 or invalid there means the firmware used the
-  // sled's), else the given one, else the sled's
-  function recordingAxes(f, fallback) {
-    const h = f.header || {};
-    if (h.mount !== undefined) return mountAxes(h.mount) || SLED_AXES;
-    return fallback || SLED_AXES;
-  }
-  function parseEnd(dv, o, used) {
-    if (used < 36) return {};
-    const k = ["pages", "imu_samples", "baro_samples", "dropped_pages", "max_queue", "flash_errors", "imu_overruns",
-               "t_end_us", "max_axis_mg"], d = {};
-    k.forEach((name, i) => d[name] = dv.getUint32(o + 4 * i, true));
-    return d;
-  }
+    const BUILD_TEST = 2;                        // logger.h: a test build, not for flying
+    const SLED_AXES = ["+y", "-z", "-x"];        // the firmware's mounting when none was set
+    // main.c: a barometer reading outside 30 to 110 kPa is bad.
+    const P_MIN_RAW = 30000 * 64;
+    const P_MAX_RAW = 110000 * 64;
+    const INT32_MIN = -(2 ** 31);
 
-  // one 256-byte page at offset off -> {hdr, recs}; throws on a bad magic or an unknown record
-  function parsePage(b, dv, off) {
-    if (dv.getUint16(off, true) !== MAGIC) throw new Error("bad magic " + dv.getUint16(off, true).toString(16).toUpperCase().padStart(4, "0"));
-    const type = b[off + 3], flight = dv.getUint16(off + 4, true), seq = dv.getUint32(off + 6, true);
-    const used = dv.getUint16(off + 10, true), crc = dv.getUint16(off + 14, true);
-    const crc_ok = crc16(b.subarray(off + HDR, off + PAGE), crc16(b.subarray(off, off + 14), 0xFFFF)) === crc;
-    const hdr = { type, flight, seq, used, crc_ok, flags: dv.getUint16(off + 12, true), offset: off }, recs = [];
-    const p = off + HDR;
-    if (crc_ok && type === 1) hdr.info = parseHeader(dv, p, used);
-    if (crc_ok && type === 3) hdr.info = parseEnd(dv, p, used);
-    if (type !== 2 || !crc_ok) return { hdr, recs };
-    if (used > PAGE - HDR) throw new Error("payload length " + used + " is more than a page holds");
-    const LEN = { 2: 11, 3: 16, 4: 8 };                  // record sizes (IMU: 6 + 12 per sample)
-    let i = 0;
-    while (i < used) {
-      const t = b[p + i];
-      const len = t === 1 ? (i + 1 < used ? 6 + 12 * b[p + i + 1] : 6) : LEN[t];
-      if (len !== undefined && i + len > used) throw new Error("record runs past the payload at offset " + i);
-      if (t === 1) {
-        const n = b[p + i + 1], t_us = dv.getUint32(p + i + 2, true), s = [];
-        for (let k = 0; k < n; k++) {
-          const q = p + i + 6 + 12 * k, v = [];
-          for (let j = 0; j < 6; j++) v.push(dv.getInt16(q + 2 * j, true));
-          s.push(v);
+    // CRC-16/CCITT-FALSE, as logfmt.c computes it
+    function crc16(bytes, crc) {
+        for (let i = 0; i < bytes.length; i++) {
+            crc ^= bytes[i] << 8;
+            for (let k = 0; k < 8; k++) {
+                if (crc & 0x8000) {
+                    crc = ((crc << 1) ^ 0x1021) & 0xFFFF;
+                } else {
+                    crc = (crc << 1) & 0xFFFF;
+                }
+            }
         }
-        recs.push(["imu", t_us, s]); i += 6 + 12 * n;
-      } else if (t === 2) {
-        const t_us = dv.getUint32(p + i + 1, true);
-        const pr = b[p + i + 5] | b[p + i + 6] << 8 | b[p + i + 7] << 16;
-        let tr = b[p + i + 8] | b[p + i + 9] << 8 | b[p + i + 10] << 16; if (tr & 0x800000) tr -= 1 << 24;
-        recs.push(["baro", t_us, pr, tr]); i += 11;
-      } else if (t === 3) {
-        recs.push(["status", dv.getUint32(p + i + 1, true), dv.getUint16(p + i + 5, true), dv.getUint16(p + i + 7, true),
-          dv.getUint16(p + i + 9, true), dv.getUint16(p + i + 11, true), dv.getUint16(p + i + 13, true)]); i += 16;
-      } else if (t === 4) {
-        recs.push(["event", dv.getUint32(p + i + 1, true), b[p + i + 5], dv.getUint16(p + i + 6, true)]); i += 8;
-      } else throw new Error("unknown record type " + t + " at payload offset " + i);
+        return crc;
     }
-    return { hdr, recs };
-  }
 
-  function decode(b) {
-    const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
-    const flights = new Map(), problems = [];
-    let last = null;
-    for (let off = 0; off + PAGE <= b.length; off += PAGE) {
-      let blank = true;
-      for (let k = 0; k < PAGE; k++) if (b[off + k] !== 0xFF) { blank = false; break; }
-      if (blank) continue;
-      let r;
-      try { r = parsePage(b, dv, off); }
-      catch (e) { problems.push("page at 0x" + hex6(off) + ": " + e.message); continue; }
-      let num = r.hdr.flight;
-      if (!r.hdr.crc_ok) {
-        problems.push("page at 0x" + hex6(off) + " (seq " + r.hdr.seq + "): CRC failed");
-        if (last !== null) num = last;                   // its flight number can't be trusted: the one before it
-      }
-      last = num;
-      if (!flights.has(num)) flights.set(num, { pages: [], records: [], recs: [] });
-      const f = flights.get(num);
-      f.pages.push(r.hdr);
-      f.recs.push(r.recs);
+    function hex8(n) {
+        return (n >>> 0).toString(16).toUpperCase().padStart(8, "0");
     }
-    for (const f of flights.values()) {
-      dropStale(f, problems);
-      // the header and end page that survived the stale check (an old one left in the slot mustn't count)
-      for (const p of f.pages) if (p.info) {
-        if (p.type === 1) { if (!f.header) f.header = p.info; } else f.end = p.info;
-      }
-      const all = []; for (const rs of f.recs) for (const x of rs) all.push(x);
-      delete f.recs;
-      f.records = continuousTimes(all);
+
+    function hex6(n) {
+        return n.toString(16).toUpperCase().padStart(6, "0");
     }
-    return { flights, problems };
-  }
-  // pages left over from an older recording among this one's (drop_stale() in decode_log.py explains the rule):
-  // where a sequence number repeats or goes back, the page followed by its own next number is the real one;
-  // everything after the end page is old
-  function dropStale(f, problems) {
-    const pg = f.pages, keep = [];
-    const msg = p => problems.push("page at 0x" + hex6(p.offset) + " (seq " + p.seq + "): left over from an older recording, skipped");
-    const carriesOn = i => { for (let j = i + 1; j < pg.length; j++) if (pg[j].crc_ok) return pg[j].seq === pg[i].seq + 1; return true; };
-    let ended = false;
-    for (let i = 0; i < pg.length; i++) {
-      const p = pg[i];
-      if (!p.crc_ok) { keep.push(i); continue; }
-      if (ended) { msg(p); continue; }
-      const good = keep.filter(k => pg[k].crc_ok);
-      if (good.length && p.seq <= pg[good[good.length - 1]].seq) {
-        if (!carriesOn(i)) { msg(p); continue; }
-        while (good.length && pg[good[good.length - 1]].seq >= p.seq) {
-          const k = good.pop(); msg(pg[k]); keep.splice(keep.indexOf(k), 1);
+
+    // The signed difference a - b of two 32-bit microsecond times. A wrap of the counter reads as a
+    // small step forward.
+    function signedStep(a, b) {
+        return ((a - b + 2 ** 31) % 2 ** 32 + 2 ** 32) % 2 ** 32 - 2 ** 31;
+    }
+
+    // A header page's payload (logfmt.h). Each version adds fields at the end.
+    function parseHeader(view, at, used) {
+        if (used < 42) {
+            return {};    // shorter than any version writes, so read nothing from it
         }
-      }
-      keep.push(i);
-      ended = p.type === 3;
+        const header = {
+            fw_version: view.getUint16(at, true),
+            build_flags: view.getUint16(at + 2, true),
+            source: view.getUint8(at + 41),
+            trig_t_us: view.getUint32(at + 26, true),
+        };
+        if (used >= 62) {
+            header.uid = [0, 4, 8].map(k => hex8(view.getUint32(at + 46 + k, true))).join("-");
+        }
+        if (used >= 66) {
+            header.mount = view.getUint32(at + 62, true);    // v6
+        }
+        if (used >= 70) {
+            const padCm = view.getInt32(at + 66, true);       // v7
+            if (padCm !== INT32_MIN) {
+                header.pad_alt_m = padCm / 100;
+            }
+        }
+        return header;
     }
-    // the time backstop: a page whose time jumps over 1 s back or 10 s forward from the last one kept, with no
-    // reset in between (a RESUMED event in it, a torn page just before it, or the first page flagged RESUMED), is old
-    const keep2 = []; let lastT = null, prevOk = true, prevRes = false;
-    for (const i of keep) {
-      const p = pg[i], rs = f.recs[i];
-      if (!p.crc_ok) { keep2.push(i); prevOk = false; continue; }
-      let ts = rs.map(r => r[1]);
-      if (!ts.length && p.type === 3 && p.info && p.info.t_end_us !== undefined) ts = [p.info.t_end_us];
-      const res = (p.flags & 2) !== 0;
-      if (ts.length && lastT !== null && prevOk && !(res && !prevRes) && !rs.some(r => r[0] === "event" && r[2] === EV_RESUMED)) {
-        const step = ((ts[0] - lastT + 2 ** 31) % 2 ** 32 + 2 ** 32) % 2 ** 32 - 2 ** 31;
-        if (step < -1000000 || step > 10000000) { msg(p); continue; }
-      }
-      if (ts.length) lastT = ts[ts.length - 1];
-      prevOk = true; prevRes = res;
-      keep2.push(i);
-    }
-    f.pages = keep2.map(i => pg[i]); f.recs = keep2.map(i => f.recs[i]);
-  }
 
-  // One time line in record order (see continuous_times() in decode_log.py): each step of the 32-bit microsecond
-  // counter is read as a signed difference (a wrap goes forward, a record stamped a little early goes back a
-  // little), and after a reset in flight (event 4, RESUMED: the counter restarted, or a step back of over a second
-  // or forward of over 10 s: its RESUMED page was lost) the times carry on from the last time before it.
-  const EV_RESUMED = 4;
-  function continuousTimes(recs) {
-    let prev = null, now = 0;
-    return recs.map((r, k) => {
-      const t = r[1];
-      if (r[0] === "event" && r[2] === EV_RESUMED) prev = null;
-      let step = prev === null ? null : ((t - prev + 2 ** 31) % 2 ** 32 + 2 ** 32) % 2 ** 32 - 2 ** 31;
-      if (step !== null && (step < -1000000 || step > 10000000)) step = null;
-      if (step === null) now = k ? now + t : t;
-      else now += step;
-      prev = t;
-      const c = r.slice(); c[1] = now; return c;
-    });
-  }
-  const sec = t => t / 1e6;      // a record's time (already continuous) in seconds
-
-  // sample time for every IMU sample, and the rate (see imu_timeline() in decode_log.py for the method)
-  // (worked out once per recording: the summary, the CSVs and the Burnout files all use it)
-  function imuTimeline(f) {
-    if (!f._imu) Object.defineProperty(f, "_imu", { value: imuTimelineOf(f), enumerable: false });
-    return f._imu;
-  }
-  function imuTimelineOf(f) {
-    const pts = [];
-    let idx = -1;
-    for (const r of f.records) if (r[0] === "imu" && r[2].length) { idx += r[2].length; pts.push([idx, sec(r[1]), r[2]]); }
-    if (pts.length < 3 || pts[pts.length - 1][1] === pts[0][1]) { const out = []; for (const p of pts) for (const s of p[2]) out.push([p[1], s]); out.rate = null; return out; }
-    const nominal = (pts[pts.length - 1][0] - pts[0][0]) / (pts[pts.length - 1][1] - pts[0][1]);
-    const segs = []; let cur = [pts[0]];
-    for (const p of pts.slice(1)) {
-      const q = cur[cur.length - 1];
-      if ((p[1] - q[1]) - (p[0] - q[0]) / nominal > 0.010) { segs.push(cur); cur = []; }   // only ahead: see decode_log.py
-      cur.push(p);
+    // The mounting word (boardname.h) as ["+y", "-z", "-x"]. null if it was never set, is
+    // malformed, or is a mirror image.
+    function mountAxes(word) {
+        if (!word || word >>> 24) {
+            return null;
+        }
+        const axes = [];
+        for (let k = 0; k < 3; k++) {
+            const byte = (word >>> (8 * k)) & 0xFF;
+            const axis = byte & 3;
+            if (!(byte & 0x80) || (byte & 0x7B) !== axis || axis > 2) {
+                return null;
+            }
+            let sign = "+";
+            if (byte & 4) {
+                sign = "-";
+            }
+            axes.push(sign + "xyz"[axis]);
+        }
+        if (!isRotation(axes)) {
+            return null;
+        }
+        return axes;
     }
-    segs.push(cur);
-    // one rate for the whole recording, fitted through every segment at once, each with its own offset
-    const mean = (seg, j) => { let m = 0; for (const p of seg) m += p[j]; return m / seg.length; };
-    let sxx = 0, sxy = 0;
-    for (const seg of segs) if (seg.length >= 2) {
-      const mx = mean(seg, 0), my = mean(seg, 1);
-      for (const p of seg) { sxx += (p[0] - mx) ** 2; sxy += (p[0] - mx) * (p[1] - my); }
-    }
-    const b = sxx ? sxy / sxx : 1 / nominal, out = [];
-    for (const seg of segs) {
-      let a = mean(seg, 1) - b * mean(seg, 0);
-      let m = Infinity; for (const p of seg) m = Math.min(m, p[1] - (a + b * p[0]));
-      a += m;                                            // down to the lower envelope
-      let i = seg[0][0] - seg[0][2].length + 1;
-      for (const p of seg) for (const s of p[2]) { out.push([a + b * i, s]); i++; }
-    }
-    out.rate = 1 / b;
-    return out;
-  }
 
-  const maxOf = (arr, lo, hi) => { let m = -Infinity; for (let i = lo; i < hi; i++) if (arr[i] > m) m = arr[i]; return m; };
-  const minOf = (arr, lo, hi) => { let m = Infinity; for (let i = lo; i < hi; i++) if (arr[i] < m) m = arr[i]; return m; };
-
-  const P_MIN_RAW = 30000 * 64, P_MAX_RAW = 110000 * 64;   // main.c: barometer readings outside 30-110 kPa are bad
-  const psum = (arr, lo, hi) => { let s = 0; for (let i = lo; i < hi; i++) s += arr[i]; return s; };
-  // the start on the record time line, in us: the trigger event, else the header's trigger time (trigger_time())
-  function triggerTime(f) {
-    let t = null;
-    for (const r of f.records) if (r[0] === "event" && (r[2] === 1 || r[2] === 3)) { t = r[1]; break; }
-    const h = f.header || {};
-    if (t === null && h.trig_t_us && f.records.length) {
-      const t0 = f.records[0][1];
-      t = t0 + (((h.trig_t_us - t0 + 2 ** 31) % 2 ** 32 + 2 ** 32) % 2 ** 32 - 2 ** 31);
+    // A mirrored set of axes would flip the gyro's signs. Only rotations (determinant +1) pass.
+    function isRotation(axes) {
+        const m = axes.map(name => {
+            const row = [0, 0, 0];
+            let sign = 1;
+            if (name[0] === "-") {
+                sign = -1;
+            }
+            row["xyz".indexOf(name[name.length - 1])] = sign;
+            return row;
+        });
+        if (new Set(axes.map(name => name[name.length - 1])).size !== 3) {
+            return false;
+        }
+        const determinant = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+            - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+        return determinant === 1;
     }
-    return t;
-  }
-  const isBench = f => f.records.some(r => r[0] === "event" && r[2] === 3) || (f.header || {}).source === 3;
-  function noNumbersWhy(f) {
-    if (triggerTime(f) === null) return "No trigger in this recording.";
-    if (!f.records.some(r => r[0] === "imu" && r[2].length)) return "No accelerometer data in this recording.";
-    return "No usable barometer readings in this recording.";
-  }
-  // a time from the trigger as "T+1.2 s" / "T-0.7 s" (T() in decode_log.py)
-  const T = (x, d = 1) => { const s = pyFixed(Math.abs(x), d); return "T" + (x < 0 && +s !== 0 ? "-" : "+") + s + " s"; };
 
-  // the same numbers as flight_numbers() in decode_log.py, worked out the same way
-  function flightNumbers(f) {
-    const tt = triggerTime(f);
-    if (tt === null) return null;
-    const trig = sec(tt);
-    const rows = imuTimeline(f);
-    if (!rows.length) return null;
-    const t = rows.map(r => r[0] - trig);
-    const mag = rows.map(([, s]) => Math.sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]) * ACC_G_PER_LSB);
-    const nose = recordingAxes(f), sg = nose[2][0] === "-" ? -1 : 1, ix = "xyz".indexOf(nose[2][nose[2].length - 1]);
-    const axial = rows.map(([, s]) => sg * s[ix] * ACC_G_PER_LSB);
-    let i0 = t.findIndex(x => x >= 0); if (i0 < 0) i0 = 0;
-    const nFirst = Math.min(20, axial.length - i0);
-    const byAxis = psum(axial, i0, i0 + nFirst) / Math.max(1, nFirst) >= 1.5;
-    let j = i0, k = i0, burnCut;
-    if (byAxis) {
-      while (j > 0 && axial[j - 1] >= 1.5) j--;
-      while (k < t.length - 20 && psum(axial, k + 1, k + 21) / 20 >= 0) k++;
-      burnCut = k >= t.length - 20;
+    // The mounting the recording was made with. From v6 the header has it, and 0 or an invalid word
+    // there means the firmware used the sled's. Before v6, use `fallback`, or else the sled's.
+    function recordingAxes(flight, fallback) {
+        const header = flight.header || {};
+        if (header.mount !== undefined) {
+            return mountAxes(header.mount) || SLED_AXES;
+        }
+        return fallback || SLED_AXES;
+    }
+
+    // An end page's payload (logfmt.h)
+    function parseEnd(view, at, used) {
+        if (used < 36) {
+            return {};
+        }
+        const names = ["pages", "imu_samples", "baro_samples", "dropped_pages", "max_queue", "flash_errors",
+            "imu_overruns", "t_end_us", "max_axis_mg"];
+        const end = {};
+        names.forEach((name, i) => {
+            end[name] = view.getUint32(at + 4 * i, true);
+        });
+        return end;
+    }
+
+    // The length of the record that starts at payload + i, or undefined for an unknown type
+    function recordLength(bytes, payload, i, used) {
+        const type = bytes[payload + i];
+        if (type === REC_IMU) {
+            if (i + 1 < used) {
+                return 6 + 12 * bytes[payload + i + 1];
+            }
+            return 6;
+        }
+        if (type === REC_BARO) {
+            return 11;
+        }
+        if (type === REC_STATUS) {
+            return 16;
+        }
+        if (type === REC_EVENT) {
+            return 8;
+        }
+        return undefined;
+    }
+
+    // One 256-byte page at `offset`: {page, records}. Throws on a bad magic or an unknown record.
+    function parsePage(bytes, view, offset) {
+        const magic = view.getUint16(offset, true);
+        if (magic !== PAGE_MAGIC) {
+            throw new Error("bad magic " + magic.toString(16).toUpperCase().padStart(4, "0"));
+        }
+        const type = bytes[offset + 3];
+        const used = view.getUint16(offset + 10, true);
+        const crc = view.getUint16(offset + 14, true);
+        const headerCrc = crc16(bytes.subarray(offset, offset + 14), 0xFFFF);
+        const crcOk = crc16(bytes.subarray(offset + HEADER_SIZE, offset + PAGE_SIZE), headerCrc) === crc;
+        const page = {
+            type: type,
+            flight: view.getUint16(offset + 4, true),
+            seq: view.getUint32(offset + 6, true),
+            used: used,
+            crc_ok: crcOk,
+            flags: view.getUint16(offset + 12, true),
+            offset: offset,
+        };
+        const records = [];
+        const payload = offset + HEADER_SIZE;
+
+        if (crcOk && type === PAGE_HEADER) {
+            page.info = parseHeader(view, payload, used);
+        }
+        if (crcOk && type === PAGE_END) {
+            page.info = parseEnd(view, payload, used);
+        }
+        if (type !== PAGE_DATA || !crcOk) {
+            return { page, records };
+        }
+        if (used > PAGE_SIZE - HEADER_SIZE) {
+            throw new Error("payload length " + used + " is more than a page holds");
+        }
+
+        let i = 0;
+        while (i < used) {
+            const recordType = bytes[payload + i];
+            const length = recordLength(bytes, payload, i, used);
+            if (length !== undefined && i + length > used) {
+                throw new Error("record runs past the payload at offset " + i);
+            }
+            const at = payload + i;
+            if (recordType === REC_IMU) {
+                const count = bytes[at + 1];
+                const tUs = view.getUint32(at + 2, true);
+                const samples = [];
+                for (let k = 0; k < count; k++) {
+                    const sampleAt = at + 6 + 12 * k;
+                    const values = [];
+                    for (let j = 0; j < 6; j++) {
+                        values.push(view.getInt16(sampleAt + 2 * j, true));
+                    }
+                    samples.push(values);
+                }
+                records.push(["imu", tUs, samples]);
+                i += 6 + 12 * count;
+            } else if (recordType === REC_BARO) {
+                const tUs = view.getUint32(at + 1, true);
+                const pressureRaw = bytes[at + 5] | (bytes[at + 6] << 8) | (bytes[at + 7] << 16);
+                let temperatureRaw = bytes[at + 8] | (bytes[at + 9] << 8) | (bytes[at + 10] << 16);
+                // Make the 24-bit value signed.
+                if (temperatureRaw & 0x800000) {
+                    temperatureRaw -= 1 << 24;
+                }
+                records.push(["baro", tUs, pressureRaw, temperatureRaw]);
+                i += 11;
+            } else if (recordType === REC_STATUS) {
+                records.push(["status",
+                    view.getUint32(at + 1, true),
+                    view.getUint16(at + 5, true),
+                    view.getUint16(at + 7, true),
+                    view.getUint16(at + 9, true),
+                    view.getUint16(at + 11, true),
+                    view.getUint16(at + 13, true)]);
+                i += 16;
+            } else if (recordType === REC_EVENT) {
+                records.push(["event", view.getUint32(at + 1, true), bytes[at + 5], view.getUint16(at + 6, true)]);
+                i += 8;
+            } else {
+                throw new Error("unknown record type " + recordType + " at payload offset " + i);
+            }
+        }
+        return { page, records };
+    }
+
+    function decode(bytes) {
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const flights = new Map();
+        const problems = [];
+        let lastFlight = null;
+
+        for (let offset = 0; offset + PAGE_SIZE <= bytes.length; offset += PAGE_SIZE) {
+            let blank = true;
+            for (let k = 0; k < PAGE_SIZE; k++) {
+                if (bytes[offset + k] !== 0xFF) {
+                    blank = false;
+                    break;
+                }
+            }
+            if (blank) {
+                continue;
+            }
+
+            let parsed;
+            try {
+                parsed = parsePage(bytes, view, offset);
+            } catch (e) {
+                problems.push("page at 0x" + hex6(offset) + ": " + e.message);
+                continue;
+            }
+            let number = parsed.page.flight;
+            if (!parsed.page.crc_ok) {
+                problems.push("page at 0x" + hex6(offset) + " (seq " + parsed.page.seq + "): CRC failed");
+                // Its flight number can't be trusted, so use the one before it.
+                if (lastFlight !== null) {
+                    number = lastFlight;
+                }
+            }
+            lastFlight = number;
+            if (!flights.has(number)) {
+                flights.set(number, { pages: [], records: [], pageRecords: [] });
+            }
+            const flight = flights.get(number);
+            flight.pages.push(parsed.page);
+            flight.pageRecords.push(parsed.records);
+        }
+
+        for (const flight of flights.values()) {
+            dropStale(flight, problems);
+            // The header and end page that survived the stale check. An old one left in the slot
+            // mustn't count.
+            for (const page of flight.pages) {
+                if (!page.info) {
+                    continue;
+                }
+                if (page.type === PAGE_HEADER) {
+                    if (!flight.header) {
+                        flight.header = page.info;
+                    }
+                } else {
+                    flight.end = page.info;
+                }
+            }
+            const all = [];
+            for (const records of flight.pageRecords) {
+                for (const record of records) {
+                    all.push(record);
+                }
+            }
+            delete flight.pageRecords;
+            flight.records = continuousTimes(all);
+        }
+        return { flights, problems };
+    }
+
+    // Drop pages left over from an older recording among this one's. drop_stale() in decode_log.py
+    // explains the rule. Where a sequence number repeats or goes back, the real page is the one that
+    // its own next number follows. Everything after the end page is old.
+    function dropStale(flight, problems) {
+        const pages = flight.pages;
+        const keep = [];
+
+        function reportOld(page) {
+            problems.push("page at 0x" + hex6(page.offset) + " (seq " + page.seq
+                + "): left over from an older recording, skipped");
+        }
+
+        // True if the next good page after page i has the next sequence number
+        function continuesFrom(i) {
+            for (let j = i + 1; j < pages.length; j++) {
+                if (pages[j].crc_ok) {
+                    return pages[j].seq === pages[i].seq + 1;
+                }
+            }
+            return true;
+        }
+
+        let ended = false;
+        for (let i = 0; i < pages.length; i++) {
+            const page = pages[i];
+            if (!page.crc_ok) {
+                keep.push(i);
+                continue;
+            }
+            if (ended) {
+                reportOld(page);
+                continue;
+            }
+            const good = keep.filter(k => pages[k].crc_ok);
+            if (good.length && page.seq <= pages[good[good.length - 1]].seq) {
+                if (!continuesFrom(i)) {
+                    reportOld(page);
+                    continue;
+                }
+                while (good.length && pages[good[good.length - 1]].seq >= page.seq) {
+                    const k = good.pop();
+                    reportOld(pages[k]);
+                    keep.splice(keep.indexOf(k), 1);
+                }
+            }
+            keep.push(i);
+            ended = (page.type === PAGE_END);
+        }
+
+        // The time check: a page is old if its time jumps more than 1 s back or 10 s forward from
+        // the last page kept, with no reset between them. A reset shows as a RESUMED event in the
+        // page, a torn page just before it, or the first page with the RESUMED flag.
+        const kept = [];
+        let lastTime = null;
+        let previousOk = true;
+        let previousResumed = false;
+        for (const i of keep) {
+            const page = pages[i];
+            const records = flight.pageRecords[i];
+            if (!page.crc_ok) {
+                kept.push(i);
+                previousOk = false;
+                continue;
+            }
+            let times = records.map(record => record[1]);
+            if (!times.length && page.type === PAGE_END && page.info && page.info.t_end_us !== undefined) {
+                times = [page.info.t_end_us];
+            }
+            const resumed = (page.flags & 2) !== 0;
+            const firstResumed = resumed && !previousResumed;
+            const hasResumedEvent = records.some(record => record[0] === "event" && record[2] === EV_RESUMED);
+            if (times.length && lastTime !== null && previousOk && !firstResumed && !hasResumedEvent) {
+                const step = signedStep(times[0], lastTime);
+                if (step < -1000000 || step > 10000000) {
+                    reportOld(page);
+                    continue;
+                }
+            }
+            if (times.length) {
+                lastTime = times[times.length - 1];
+            }
+            previousOk = true;
+            previousResumed = resumed;
+            kept.push(i);
+        }
+        flight.pages = kept.map(i => pages[i]);
+        flight.pageRecords = kept.map(i => flight.pageRecords[i]);
+    }
+
+    // One time line in record order. continuous_times() in decode_log.py does the same.
+    // Each step of the 32-bit microsecond counter is read as a signed difference. So a wrap goes
+    // forward, and a record stamped a little early goes back a little. After a reset in flight, the
+    // times continue from the last time before it. A reset is event 4, RESUMED, where the counter
+    // started again. A step more than 1 s back or 10 s forward is one too, whose RESUMED page was lost.
+    function continuousTimes(records) {
+        let previous = null;
+        let now = 0;
+        return records.map((record, k) => {
+            const t = record[1];
+            if (record[0] === "event" && record[2] === EV_RESUMED) {
+                previous = null;
+            }
+            let step = null;
+            if (previous !== null) {
+                step = signedStep(t, previous);
+            }
+            if (step !== null && (step < -1000000 || step > 10000000)) {
+                step = null;
+            }
+            if (step === null) {
+                if (k) {
+                    now = now + t;
+                } else {
+                    now = t;
+                }
+            } else {
+                now += step;
+            }
+            previous = t;
+            const copy = record.slice();
+            copy[1] = now;
+            return copy;
+        });
+    }
+
+    // A record's time, already continuous, in seconds
+    function seconds(t) {
+        return t / 1e6;
+    }
+
+    // The time of every IMU sample, and the rate. imu_timeline() in decode_log.py explains the
+    // method. It is worked out once per recording. The summary, the CSVs and the Burnout files all
+    // use it.
+    function imuTimeline(flight) {
+        if (!flight._imu) {
+            Object.defineProperty(flight, "_imu", { value: computeImuTimeline(flight), enumerable: false });
+        }
+        return flight._imu;
+    }
+
+    function computeImuTimeline(flight) {
+        // [index of the batch's last sample, the batch's time in s, the samples]
+        const points = [];
+        let index = -1;
+        for (const record of flight.records) {
+            if (record[0] === "imu" && record[2].length) {
+                index += record[2].length;
+                points.push([index, seconds(record[1]), record[2]]);
+            }
+        }
+        const last = points[points.length - 1];
+        if (points.length < 3 || last[1] === points[0][1]) {
+            const rows = [];
+            for (const point of points) {
+                for (const sample of point[2]) {
+                    rows.push([point[1], sample]);
+                }
+            }
+            rows.rate = null;
+            return rows;
+        }
+
+        const nominal = (last[0] - points[0][0]) / (last[1] - points[0][1]);
+        // Split into segments where a batch's time jumps ahead. Only ahead: decode_log.py says why.
+        const segments = [];
+        let current = [points[0]];
+        for (const point of points.slice(1)) {
+            const previous = current[current.length - 1];
+            if ((point[1] - previous[1]) - (point[0] - previous[0]) / nominal > 0.010) {
+                segments.push(current);
+                current = [];
+            }
+            current.push(point);
+        }
+        segments.push(current);
+
+        // One rate for the whole recording, fitted through every segment at once, each with its own
+        // offset
+        function mean(segment, j) {
+            let sum = 0;
+            for (const point of segment) {
+                sum += point[j];
+            }
+            return sum / segment.length;
+        }
+        let sxx = 0;
+        let sxy = 0;
+        for (const segment of segments) {
+            if (segment.length < 2) {
+                continue;
+            }
+            const meanX = mean(segment, 0);
+            const meanY = mean(segment, 1);
+            for (const point of segment) {
+                sxx += (point[0] - meanX) ** 2;
+                sxy += (point[0] - meanX) * (point[1] - meanY);
+            }
+        }
+        let slope;
+        if (sxx) {
+            slope = sxy / sxx;
+        } else {
+            slope = 1 / nominal;
+        }
+
+        const rows = [];
+        for (const segment of segments) {
+            let offset = mean(segment, 1) - slope * mean(segment, 0);
+            // Move the line down to the lowest point (the lower envelope).
+            let lowest = Infinity;
+            for (const point of segment) {
+                lowest = Math.min(lowest, point[1] - (offset + slope * point[0]));
+            }
+            offset += lowest;
+            let i = segment[0][0] - segment[0][2].length + 1;
+            for (const point of segment) {
+                for (const sample of point[2]) {
+                    rows.push([offset + slope * i, sample]);
+                    i++;
+                }
+            }
+        }
+        rows.rate = 1 / slope;
+        return rows;
+    }
+
+    function maxOf(values, from, to) {
+        let result = -Infinity;
+        for (let i = from; i < to; i++) {
+            if (values[i] > result) {
+                result = values[i];
+            }
+        }
+        return result;
+    }
+
+    function minOf(values, from, to) {
+        let result = Infinity;
+        for (let i = from; i < to; i++) {
+            if (values[i] < result) {
+                result = values[i];
+            }
+        }
+        return result;
+    }
+
+    function sumOf(values, from, to) {
+        let sum = 0;
+        for (let i = from; i < to; i++) {
+            sum += values[i];
+        }
+        return sum;
+    }
+
+    function isStartEvent(record) {
+        return record[0] === "event" && (record[2] === EV_TRIGGER || record[2] === EV_BENCH_TRIGGER);
+    }
+
+    // The start on the record time line, in us: the trigger event, or else the header's trigger time.
+    // trigger_time() in decode_log.py does the same.
+    function triggerTime(flight) {
+        let t = null;
+        for (const record of flight.records) {
+            if (isStartEvent(record)) {
+                t = record[1];
+                break;
+            }
+        }
+        const header = flight.header || {};
+        if (t === null && header.trig_t_us && flight.records.length) {
+            const first = flight.records[0][1];
+            t = first + signedStep(header.trig_t_us, first);
+        }
+        return t;
+    }
+
+    function isBench(flight) {
+        const benchEvent = flight.records.some(record => record[0] === "event" && record[2] === EV_BENCH_TRIGGER);
+        return benchEvent || (flight.header || {}).source === SOURCE_PC;
+    }
+
+    function noNumbersWhy(flight) {
+        if (triggerTime(flight) === null) {
+            return "No trigger in this recording.";
+        }
+        if (!flight.records.some(record => record[0] === "imu" && record[2].length)) {
+            return "No accelerometer data in this recording.";
+        }
+        return "No usable barometer readings in this recording.";
+    }
+
+    // A time from the trigger, as "T+1.2 s" or "T-0.7 s". T() in decode_log.py does the same.
+    function fromTrigger(x, decimals = 1) {
+        const text = pyFixed(Math.abs(x), decimals);
+        let sign = "+";
+        if (x < 0 && Number(text) !== 0) {
+            sign = "-";
+        }
+        return "T" + sign + text + " s";
+    }
+
+    // The same numbers as flight_numbers() in decode_log.py, worked out the same way
+    function flightNumbers(flight) {
+        const triggerUs = triggerTime(flight);
+        if (triggerUs === null) {
+            return null;
+        }
+        const trigger = seconds(triggerUs);
+        const rows = imuTimeline(flight);
+        if (!rows.length) {
+            return null;
+        }
+
+        // IMU: time from the trigger, total acceleration and acceleration along the rocket, in g
+        const t = rows.map(row => row[0] - trigger);
+        const magnitude = rows.map(([, s]) => Math.sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]) * ACC_G_PER_LSB);
+        const noseAxis = recordingAxes(flight)[2];
+        let noseSign = 1;
+        if (noseAxis[0] === "-") {
+            noseSign = -1;
+        }
+        const noseIndex = "xyz".indexOf(noseAxis[noseAxis.length - 1]);
+        const axial = rows.map(([, s]) => noseSign * s[noseIndex] * ACC_G_PER_LSB);
+
+        // The burn: from the last sample before the start that pushed, to the end of the push
+        let start = t.findIndex(x => x >= 0);
+        if (start < 0) {
+            start = 0;
+        }
+        const firstCount = Math.min(20, axial.length - start);
+        const byAxis = sumOf(axial, start, start + firstCount) / Math.max(1, firstCount) >= 1.5;
+        let burnStart = start;
+        let burnEnd = start;
+        let burnCut;
+        if (byAxis) {
+            while (burnStart > 0 && axial[burnStart - 1] >= 1.5) {
+                burnStart--;
+            }
+            while (burnEnd < t.length - 20 && sumOf(axial, burnEnd + 1, burnEnd + 21) / 20 >= 0) {
+                burnEnd++;
+            }
+            burnCut = burnEnd >= t.length - 20;
+        } else {
+            while (burnStart > 0 && magnitude[burnStart - 1] >= 3.0) {
+                burnStart--;
+            }
+            while (burnEnd < t.length - 1 && (magnitude[burnEnd + 1] >= 3.0
+                || (burnEnd + 50 < t.length && maxOf(magnitude, burnEnd + 1, burnEnd + 50) >= 3.0))) {
+                burnEnd++;
+            }
+            burnCut = burnEnd >= t.length - 1;
+        }
+
+        // The barometer: good readings only
+        const baro = flight.records.filter(record => record[0] === "baro"
+            && record[2] >= P_MIN_RAW && record[2] <= P_MAX_RAW);
+        if (!baro.length) {
+            return null;
+        }
+        const tb = baro.map(record => seconds(record[1]) - trigger);
+        const altitude = baro.map(record => 44330.77 * (1 - Math.pow(record[2] / 64.0 / 101325, 0.190263)));
+
+        // The ground: the pad altitude the firmware stored (v7), or else the barometer before the
+        // start. A barometer start fires 10 m up, so without v7's pad altitude its apogee is only
+        // "above the start point". A stored pad altitude more than 30 m from the barometer before the
+        // start isn't believed.
+        const header = flight.header || {};
+        let pad = altitude.filter((a, i) => tb[i] < -0.1);
+        if (!pad.length) {
+            pad = altitude.slice(0, 20);
+        }
+        let ground = sumOf(pad, 0, pad.length) / pad.length;
+        let aboveStart = header.source === SOURCE_BARO;
+        if (header.pad_alt_m !== undefined && Math.abs(header.pad_alt_m - ground) <= 30.0) {
+            ground = header.pad_alt_m;
+            aboveStart = false;
+        }
+        const agl = altitude.map(a => a - ground);
+        const count = agl.length;
+        // A median of 3 removes single spikes.
+        const median = agl.map((a, i) => {
+            if (i === 0 || i === count - 1) {
+                return a;
+            }
+            return [agl[i - 1], a, agl[i + 1]].sort((x, y) => x - y)[1];
+        });
+
+        // The search for apogee ends where the height stops changing (landed), at least 5 m below
+        // the top.
+        let baroStart = tb.findIndex(x => x >= 0);
+        if (baroStart < 0) {
+            baroStart = 0;
+        }
+        let baroStop = count;
+        let top = -1e30;
+        for (let i = baroStart; i < count - 300; i++) {
+            top = Math.max(top, median[i]);
+            if (tb[i] >= 1.0 && top - agl[i] > 5.0 && maxOf(agl, i, i + 300) - minOf(agl, i, i + 300) < 1.0) {
+                baroStop = i;
+                break;
+            }
+        }
+        let from = 0;
+        let to = count;
+        if (baroStop > baroStart) {
+            from = baroStart;
+            to = baroStop;
+        }
+        let apogeeIndex = from;
+        for (let i = from + 1; i < to; i++) {
+            if (median[i] > median[apogeeIndex]) {
+                apogeeIndex = i;
+            }
+        }
+
+        let baroEnd = null;
+        if (t[t.length - 1] - tb[count - 1] > 2.0) {
+            baroEnd = tb[count - 1];
+        }
+        const numbers = {
+            apogee: median[apogeeIndex],
+            t_apogee: tb[apogeeIndex],
+            boost_g: maxOf(magnitude, 0, burnEnd + 1),
+            burn: t[burnEnd] - t[burnStart],
+            burn_by_axis: byAxis,
+            eject_g: null,
+            t_eject: null,
+            clipped: false,
+            descent: null,
+            t_land: null,
+            above_start: aboveStart,
+            burn_cut: burnCut,
+            climbing_at_end: baroStop === count && apogeeIndex >= count - 50,
+            baro_end: baroEnd,
+        };
+
+        // Landing: the first 3 s after apogee where the height changes less than 1 m
+        let land = null;
+        if (!numbers.climbing_at_end) {
+            for (let i = apogeeIndex; i < count - 300; i++) {
+                if (maxOf(agl, i, i + 300) - minOf(agl, i, i + 300) < 1.0) {
+                    land = i;
+                    break;
+                }
+            }
+        }
+        if (land !== null && land - apogeeIndex > 200) {
+            numbers.t_land = tb[land];
+        }
+
+        // Ejection: the biggest |a| from burnout to 10 s after apogee (or 1 s before landing)
+        let windowEnd;
+        if (numbers.t_land === null) {
+            windowEnd = tb[apogeeIndex] + 10;
+        } else {
+            windowEnd = Math.min(tb[apogeeIndex] + 10, numbers.t_land - 1.0);
+        }
+        const ejectWindow = [];
+        if (!numbers.climbing_at_end && !burnCut) {
+            for (let i = burnEnd + 1; i < t.length; i++) {
+                if (t[i] < windowEnd) {
+                    ejectWindow.push(i);
+                }
+            }
+        }
+        if (ejectWindow.length) {
+            let ejectIndex = ejectWindow[0];
+            for (const i of ejectWindow) {
+                if (magnitude[i] > magnitude[ejectIndex]) {
+                    ejectIndex = i;
+                }
+            }
+            if (magnitude[ejectIndex] >= 3.0) {
+                numbers.eject_g = magnitude[ejectIndex];
+                numbers.t_eject = t[ejectIndex];
+                numbers.clipped = ejectWindow.some(i => {
+                    const s = rows[i][1];
+                    return Math.max(Math.abs(s[0]), Math.abs(s[1]), Math.abs(s[2])) >= 32760;
+                });
+            }
+        }
+
+        // Descent rate: a straight line through the height under the parachute
+        if (numbers.t_land !== null) {
+            let fitStart;
+            if (numbers.t_eject !== null) {
+                fitStart = numbers.t_eject + 2.0;
+            } else {
+                fitStart = tb[apogeeIndex] + Math.max(1.0, 0.4 * (numbers.t_land - tb[apogeeIndex]));
+            }
+            const xs = [];
+            const ys = [];
+            for (let i = apogeeIndex; i < land; i++) {
+                if (fitStart <= tb[i] && tb[i] <= numbers.t_land - 0.5) {
+                    xs.push(tb[i]);
+                    ys.push(agl[i]);
+                }
+            }
+            if (xs.length >= 50) {
+                const meanX = sumOf(xs, 0, xs.length) / xs.length;
+                const meanY = sumOf(ys, 0, ys.length) / ys.length;
+                let sxx = 0;
+                let sxy = 0;
+                for (let i = 0; i < xs.length; i++) {
+                    sxx += (xs[i] - meanX) ** 2;
+                    sxy += (xs[i] - meanX) * (ys[i] - meanY);
+                }
+                if (sxx) {
+                    numbers.descent = -sxy / sxx;
+                } else {
+                    numbers.descent = null;
+                }
+            }
+        }
+
+        // Spin: the fastest turn from the start to apogee
+        let spin = 0;
+        for (let i = 0; i < rows.length; i++) {
+            if (t[i] >= 0 && t[i] <= tb[apogeeIndex]) {
+                const s = rows[i][1];
+                spin = Math.max(spin, Math.sqrt(s[3] * s[3] + s[4] * s[4] + s[5] * s[5]));
+            }
+        }
+        numbers.spin = spin * GYR_DPS_PER_LSB;
+
+        // The battery range. A loop, not Math.min(...list): spreading a long recording's status
+        // records overflows the stack.
+        const status = flight.records.filter(record => record[0] === "status");
+        if (status.length) {
+            let lowest = Infinity;
+            let highest = -Infinity;
+            for (const record of status) {
+                lowest = Math.min(lowest, record[2]);
+                highest = Math.max(highest, record[2]);
+            }
+            numbers.batt = [lowest / 1000, highest / 1000];
+        } else {
+            numbers.batt = null;
+        }
+        return numbers;
+    }
+
+    // Dropped pages and IMU overruns from before each reset. The end page counts only since the last
+    // reset. The overrun count runs from power-up, so only its rise over each stretch counts.
+    // counts_before_resets() in decode_log.py does the same.
+    function countsBeforeResets(flight) {
+        let dropped = 0;
+        let overruns = 0;
+        let first = null;
+        let last = null;
+        for (const record of flight.records) {
+            if (record[0] === "status") {
+                if (first === null) {
+                    first = record;
+                }
+                last = record;
+            } else if (record[0] === "event" && record[2] === EV_RESUMED && last !== null) {
+                overruns += ((last[4] - first[4]) % 65536 + 65536) % 65536;
+                dropped += last[5];
+                first = null;
+                last = null;
+            }
+        }
+        return [dropped, overruns];
+    }
+
+    function plural(count) {
+        if (count > 1) {
+            return "s";
+        }
+        return "";
+    }
+
+    // The problems with a recording's pages, or an empty list
+    function logOk(flight) {
+        const good = flight.pages.filter(page => page.crc_ok);
+        const seqs = good.map(page => page.seq);       // in flash order
+        const types = good.map(page => page.type);
+        const end = flight.end || {};
+        const problems = [];
+        const bad = flight.pages.length - good.length;
+        if (bad) {
+            problems.push(bad + " page" + plural(bad) + " failed the CRC (data missing)");
+        }
+        for (let i = 1; i < seqs.length; i++) {
+            if (seqs[i] !== seqs[i - 1] + 1) {
+                problems.push("sequence gaps");
+                break;
+            }
+        }
+        if (!types.includes(PAGE_HEADER)) {
+            problems.push("no header page");
+        }
+        if (!types.includes(PAGE_END)) {
+            problems.push("no end page (power lost?)");
+        }
+        const [droppedBefore, overrunsBefore] = countsBeforeResets(flight);
+        const dropped = (end.dropped_pages || 0) + droppedBefore;
+        const flashErrors = end.flash_errors || 0;
+        const overruns = (end.imu_overruns || 0) + overrunsBefore;
+        if (dropped || flashErrors || overruns) {
+            problems.push("dropped " + dropped + ", flash errors " + flashErrors + ", overruns " + overruns);
+        }
+        return problems;
+    }
+
+    // What the shadow flight logic and the Kalman filter decided (firmware v6 and later)
+    const NOFIRE_WHY = {
+        1: "after an unexpected reset",
+        2: "below 30 m",
+        3: "landed before the fire delay ran out",
+    };
+    const SAFE_WHY = {
+        1: "launch before it was ready",
+        2: "barometer gap in flight",
+        3: "a sensor failed its check at boot",
+        4: "accelerometer gap in flight",
+        5: "barometer stuck in flight",
+        6: "no apogee call in time (a flight below 30 m)",
+        7: "no burnout in time",
+    };
+    const FL_STATES = ["INIT", "PAD", "BOOST", "COAST", "DESCENT", "LANDED", "SAFE"];
+
+    // A height event's argument in metres. It is int16 decimetres in v6, and uint16 from v7
+    // (logfmt.h).
+    function decimetresToM(arg, fwVersion) {
+        let dm = arg;
+        if (fwVersion < 7 && arg >= 32768) {
+            dm = arg - 65536;
+        }
+        return dm / 10;
+    }
+
+    // The firmware version, or 7 (the newest) when there is no header
+    function firmwareVersion(flight) {
+        if ((flight.header || {}).fw_version !== undefined) {
+            return flight.header.fw_version;
+        }
+        return 7;
+    }
+
+    // The shadow logic's decisions in one line, or null before v6. shadow_line() in decode_log.py
+    // writes the same text.
+    function shadowLine(flight) {
+        const events = flight.records.filter(record => record[0] === "event").map(record => [record[1], record[2], record[3]]);
+        if (!events.some(e => e[1] >= 5)) {
+            return null;
+        }
+        const fwVersion = firmwareVersion(flight);
+        let zero = triggerTime(flight);
+        if (zero === null) {
+            zero = events[0][0];
+        }
+        function at(t) {
+            return fromTrigger((t - zero) / 1e6);
+        }
+        function metres(arg) {
+            return pyFixed(decimetresToM(arg, fwVersion), 1);
+        }
+
+        // The first event of each code, as [time, arg]
+        const got = {};
+        for (const e of events) {
+            if (!(e[1] in got)) {
+                got[e[1]] = [e[0], e[2]];
+            }
+        }
+        // The last burnout. A chuff logs one before it.
+        for (const e of events) {
+            if (e[1] === 8) {
+                got[8] = [e[0], e[2]];
+            }
+        }
+
+        const parts = [];
+        if (got[5] && got[5][1] === 0 && !got[6]) {
+            parts.push("not ready at the start (it needs 2 s still and nose-up first)");
+        } else if (got[5] && got[5][1] === 6 && !got[13]) {
+            parts.push("had given up before the recording started (the reason wasn't kept)");
+        } else if (!got[7] && !got[13]) {
+            parts.push("ready, no launch seen");
+        }
+        if (got[7]) {
+            parts.push("launch " + at(got[7][0] - got[7][1] * 1000));
+        }
+        if (got[8]) {
+            parts.push("burnout " + at(got[8][0] - got[8][1] * 1000));
+        }
+        if (got[9]) {
+            parts.push("apogee " + at(got[9][0]) + " at " + metres(got[9][1]) + " m");
+        }
+        if (got[14]) {
+            parts.push("Kalman apogee " + at(got[14][0]) + " at " + metres(got[14][1]) + " m");
+        }
+        if (got[10]) {
+            parts.push("would fire " + at(got[10][0]));
+        }
+        if (got[11]) {
+            parts.push("would not fire: " + (NOFIRE_WHY[got[11][1]] || "?"));
+        }
+        if (got[12]) {
+            parts.push("landed " + at(got[12][0]));
+        }
+        if (got[13]) {
+            parts.push("gave up: " + (SAFE_WHY[got[13][1]] || "?"));
+        }
+        return parts.join("; ");
+    }
+
+    function flightSummary(flight, boardName) {
+        const numbers = flightNumbers(flight);
+        const problems = logOk(flight);
+        const header = flight.header || {};
+        const lines = [];
+        const resets = flight.records
+            .filter(record => record[0] === "event" && record[2] === EV_RESUMED)
+            .map(record => [record[1], record[3]]);
+
+        if (isBench(flight)) {
+            const lengthS = (flight.records[flight.records.length - 1][1] - flight.records[0][1]) / 1e6;
+            lines.push("Bench recording (started from the PC), " + pyFixed(lengthS, 0) + " s");
+            if (numbers && numbers.batt) {
+                lines.push("Battery     " + pyFixed(numbers.batt[0], 2) + "-" + pyFixed(numbers.batt[1], 2) + " V");
+            }
+        } else if (numbers) {
+            if (numbers.climbing_at_end) {
+                let where = "";
+                if (numbers.above_start) {
+                    where = " above the start point";
+                }
+                lines.push("Apogee      at least " + pyFixed(numbers.apogee, 1) + " m" + where
+                    + " (the recording ended while still climbing, " + fromTrigger(numbers.t_apogee) + ")");
+            } else {
+                let where = "";
+                if (numbers.above_start) {
+                    where = " above the start point (barometer start, about 10 m up)";
+                }
+                lines.push("Apogee      " + pyFixed(numbers.apogee, 1) + " m" + where
+                    + " at " + fromTrigger(numbers.t_apogee));
+            }
+
+            let accel = pyFixed(numbers.boost_g, 1) + " g during boost";
+            if (numbers.eject_g) {
+                let over = "";
+                let limit = "";
+                if (numbers.clipped) {
+                    over = ">";
+                    limit = ", sensor limit reached";
+                }
+                accel += ", " + over + pyFixed(numbers.eject_g, 0) + " g at ejection ("
+                    + fromTrigger(numbers.t_eject) + ")" + limit;
+            }
+            lines.push("Max accel   " + accel);
+
+            if (numbers.burn_cut) {
+                lines.push("Burn        at least " + pyFixed(numbers.burn, 2) + " s (the recording ended during the burn)");
+            } else {
+                let how = "above 3 g";
+                if (numbers.burn_by_axis) {
+                    how = "until thrust ended";
+                }
+                lines.push("Burn        " + pyFixed(numbers.burn, 2) + " s " + how);
+            }
+
+            if (numbers.t_land) {
+                if (numbers.descent !== null) {
+                    lines.push("Descent     " + pyFixed(numbers.descent, 1) + " m/s, landed " + fromTrigger(numbers.t_land, 0));
+                } else {
+                    lines.push("Landed      " + fromTrigger(numbers.t_land, 0));
+                }
+            }
+            lines.push("Max spin    " + pyFixed(numbers.spin, 0) + " deg/s on the way up");
+            if (numbers.batt) {
+                lines.push("Battery     " + pyFixed(numbers.batt[0], 2) + "-" + pyFixed(numbers.batt[1], 2) + " V");
+            }
+            if (numbers.baro_end !== null) {
+                lines.push("Barometer   no usable readings after " + fromTrigger(numbers.baro_end)
+                    + ": the heights above come from before that");
+            }
+        } else {
+            lines.push(noNumbersWhy(flight));
+        }
+
+        if (resets.length) {
+            let zero = triggerTime(flight);
+            if (zero === null) {
+                zero = resets[0][0];
+            }
+            // RESUMED's argument is the reset flags >> 16. Bit 13 is a watchdog reset, which takes
+            // about 8 s before the board is back.
+            const each = resets.map(([t, arg]) => {
+                let missing = "under 1 s missing";
+                if (arg & 0x2000) {
+                    missing = "watchdog, about 8 s missing";
+                }
+                return "at " + fromTrigger((t - zero) / 1e6) + " (" + missing + ")";
+            });
+            lines.push("Reset       the board reset " + resets.length + " time" + plural(resets.length)
+                + " during the recording and carried on: " + each.join(", "));
+        }
+
+        const shadow = shadowLine(flight);
+        if (shadow) {
+            lines.push("Shadow      " + shadow);
+        }
+        let log = "OK";
+        if (problems.length) {
+            log = problems.join("; ");
+        }
+        lines.push("Log         " + log + " (" + flight.pages.length + " pages)");
+        if ((header.build_flags || 0) & BUILD_TEST) {
+            lines.push("Build       TEST BUILD (tests/flighttest.c): not flight firmware");
+        }
+        let id = "";
+        if (header.uid) {
+            id = " (ID " + header.uid + ")";
+        }
+        let version = "?";
+        if (header.fw_version !== undefined) {
+            version = header.fw_version;
+        }
+        lines.push("Board       " + (boardName || "unnamed") + id + ", firmware v" + version);
+        return lines;
+    }
+
+    // The whole _summary.txt for one slot's download: one block for each flight number in it
+    function slotSummary(bytes, stamp, slot, boardName, decoded) {
+        const { flights, problems } = decoded || decode(bytes);
+        const blocks = [];
+        const numbers = [...flights.keys()].sort((a, b) => a - b);
+        const title = "TinyFC recording " + stamp + ", slot " + slot;
+        if (!numbers.length) {
+            return { text: title + "\n\nNo readable recording in the data.\n", ok: false, lines: [] };
+        }
+        let ok = numbers.length === 1 && !problems.length;
+        let lines = [];
+        for (const number of numbers) {
+            const flight = flights.get(number);
+            const flightLines = flightSummary(flight, boardName);
+            if (logOk(flight).length) {
+                ok = false;
+            }
+            lines = lines.concat(flightLines);
+            let which = "";
+            if (numbers.length > 1) {
+                which = ", flight " + number;
+            }
+            blocks.push(title + which + "\n\n" + flightLines.join("\n") + "\n");
+        }
+        if (problems.length) {
+            blocks.push("\nProblems:\n" + problems.slice(0, 20).join("\n") + "\n");
+        }
+        const bench = [...flights.values()].some(isBench);
+        return { text: blocks.join("\n"), ok, lines, bench, problems };
+    }
+
+    // ---------------- files, exactly as decode_log.py's write_csvs() and write_burnout() write them
+
+    // Python's "%.<d>f": the exact value of the double, rounded half to even, with the minus sign
+    // kept on -0. toFixed() rounds exact ties up instead. Ties happen (a pressure ending in .0625 Pa
+    // at 3 decimals), so this redoes them digit by digit from the exact decimal expansion.
+    function pyFixed(x, decimals) {
+        if (Object.is(x, -0)) {
+            return "-" + (0).toFixed(decimals);
+        }
+        const scaled = Math.abs(x) * 10 ** decimals;
+        if (scaled - Math.floor(scaled) !== 0.5) {
+            return x.toFixed(decimals);
+        }
+        // Every digit of this double
+        const exact = Math.abs(x).toFixed(100);
+        const dot = exact.indexOf(".");
+        const keep = exact.slice(0, dot + 1 + decimals);
+        const rest = exact.slice(dot + 1 + decimals);
+        // How the rest compares with one half: 1 above, -1 below, 0 equal
+        let compare;
+        if (rest[0] > "5") {
+            compare = 1;
+        } else if (rest[0] < "5") {
+            compare = -1;
+        } else if (/[1-9]/.test(rest.slice(1))) {
+            compare = 1;
+        } else {
+            compare = 0;
+        }
+        const digits = keep.replace(".", "");
+        const lastDigit = Number(digits[digits.length - 1]);
+        let n = BigInt(digits);
+        if (compare > 0 || (compare === 0 && lastDigit % 2 === 1)) {
+            n += 1n;
+        }
+        let text = n.toString().padStart(decimals + 1, "0");
+        if (decimals) {
+            text = text.slice(0, text.length - decimals) + "." + text.slice(text.length - decimals);
+        }
+        if (x < 0) {
+            return "-" + text;
+        }
+        return text;
+    }
+
+    // Python's str() of a float: the shortest round trip, like JS, but "4.0", not "4"
+    function pyFloat(x) {
+        if (Number.isInteger(x)) {
+            return x.toFixed(1);
+        }
+        return String(x);
+    }
+
+    const CRLF = "\r\n";    // Python's csv module ends lines this way
+    const EVENT_NAMES = { 1: "launch_trigger", 2: "end", 3: "bench_trigger", 4: "resumed",
+        5: "fl_state", 6: "fl_pad", 7: "fl_launch", 8: "fl_burnout", 9: "fl_apogee", 10: "fl_fire",
+        11: "fl_nofire", 12: "fl_landed", 13: "fl_safe", 14: "kf_apogee" };
+    const PAGE_TYPES = { 1: "header", 2: "data", 3: "end" };
+
+    // events.csv's decoded value. event_value() in decode_log.py does the same.
+    function eventValue(code, arg, t, fwVersion) {
+        if (code === 9 || code === 10 || code === 14) {
+            return pyFixed(decimetresToM(arg, fwVersion), 1) + " m";
+        }
+        if (code === 7 || code === 8) {
+            return "at t=" + pyFixed(seconds(t - arg * 1000), 6) + " s";
+        }
+        if (code === 11) {
+            return NOFIRE_WHY[arg] || "?";
+        }
+        if (code === 13) {
+            return SAFE_WHY[arg] || "?";
+        }
+        if (code === 5) {
+            return FL_STATES[arg] || "?";
+        }
+        return "";
+    }
+
+    function csvFiles(flight) {
+        const files = {};
+        const fwVersion = firmwareVersion(flight);
+
+        let lines = ["t_s,ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps,ax,ay,az,gx,gy,gz"];
+        for (const [t, s] of imuTimeline(flight)) {
+            const accel = s.slice(0, 3).map(v => pyFixed(v * ACC_G_PER_LSB, 5)).join(",");
+            const gyro = s.slice(3).map(v => pyFixed(v * GYR_DPS_PER_LSB, 3)).join(",");
+            lines.push(pyFixed(t, 6) + "," + accel + "," + gyro + "," + s.join(","));
+        }
+        files["imu.csv"] = lines.join(CRLF) + CRLF;
+
+        lines = ["t_s,pressure_pa,temp_c,p_raw,t_raw"];
+        for (const record of flight.records) {
+            if (record[0] === "baro") {
+                lines.push(pyFixed(seconds(record[1]), 6) + "," + pyFixed(record[2] / 64, 3) + ","
+                    + pyFixed(record[3] / 65536, 4) + "," + record[2] + "," + record[3]);
+            }
+        }
+        files["baro.csv"] = lines.join(CRLF) + CRLF;
+
+        lines = ["t_s,batt_v,vdda_v,imu_overruns,dropped_pages,flags"];
+        for (const record of flight.records) {
+            if (record[0] === "status") {
+                lines.push(pyFixed(seconds(record[1]), 6) + "," + pyFloat(record[2] / 1000) + ","
+                    + pyFloat(record[3] / 1000) + "," + record[4] + "," + record[5] + "," + record[6]);
+            }
+        }
+        files["status.csv"] = lines.join(CRLF) + CRLF;
+
+        lines = ["t_s,code,name,arg,value"];
+        for (const record of flight.records) {
+            if (record[0] === "event") {
+                lines.push(pyFixed(seconds(record[1]), 6) + "," + record[2] + "," + (EVENT_NAMES[record[2]] || "?")
+                    + "," + record[3] + "," + eventValue(record[2], record[3], record[1], fwVersion));
+            }
+        }
+        files["events.csv"] = lines.join(CRLF) + CRLF;
+
+        lines = ["offset,seq,type,flags,used,crc_ok"];
+        for (const page of flight.pages) {
+            let crcText = "False";
+            if (page.crc_ok) {
+                crcText = "True";
+            }
+            lines.push("0x" + hex6(page.offset) + "," + page.seq + "," + (PAGE_TYPES[page.type] || page.type) + ","
+                + page.flags + "," + page.used + "," + crcText);
+        }
+        files["pages.csv"] = lines.join(CRLF) + CRLF;
+        return files;
+    }
+
+    // A Burnout (rocket-data-visualizer) flight folder: the IMU in the rocket frame (+z to the
+    // nose), in m/s^2 and rad/s
+    const G = 9.80665;
+    const COSMIC_CARGO = { diameter_mm: 24.8, length_mm: 424, nose_mm: 73, payload_mm: 81, coupler_mm: 10,
+        fins: 3, fin_root_mm: 70, fin_tip_mm: 35, fin_span_mm: 45, fin_sweep_mm: 35 };
+
+    // axes: the mounting to use if the recording doesn't carry its own (before v6). A recording that
+    // carries one always uses it.
+    function burnoutFiles(flight, axes, id, title, notes) {
+        axes = recordingAxes(flight, axes);
+        // For each rocket axis: [sign, chip axis index]
+        const map = axes.map(name => {
+            let sign = 1;
+            if (name[0] === "-") {
+                sign = -1;
+            }
+            return [sign, "xyz".indexOf(name[name.length - 1])];
+        });
+        const accelScale = ACC_G_PER_LSB * G;
+        const gyroScale = GYR_DPS_PER_LSB * Math.PI / 180;
+        const files = {};
+
+        let lines = ["t_s,ax,ay,az,gx,gy,gz"];
+        const rows = imuTimeline(flight);
+        for (const [t, s] of rows) {
+            // (sign * raw || 0): in Python that product is an integer, so a negated 0 stays 0, never -0.
+            const accel = map.map(([sign, i]) => pyFixed((sign * s[i] || 0) * accelScale, 4)).join(",");
+            const gyro = map.map(([sign, i]) => pyFixed((sign * s[3 + i] || 0) * gyroScale, 5)).join(",");
+            lines.push(pyFixed(t, 6) + "," + accel + "," + gyro);
+        }
+        files["imu.csv"] = lines.join("\n") + "\n";
+
+        lines = ["t_s,pressure_pa,temp_c"];
+        for (const record of flight.records) {
+            if (record[0] === "baro") {
+                lines.push(pyFixed(seconds(record[1]), 6) + "," + pyFixed(record[2] / 64, 3) + ","
+                    + pyFixed(record[3] / 65536, 3));
+            }
+        }
+        files["baro.csv"] = lines.join("\n") + "\n";
+
+        lines = ["t_s,event,value,gate_driven"];
+        for (const record of flight.records) {
+            if (isStartEvent(record)) {
+                lines.push(pyFixed(seconds(record[1]), 6) + ",launch,,");
+            }
+        }
+        files["events.csv"] = lines.join("\n") + "\n";
+
+        files["meta.json"] = JSON.stringify({
+            id,
+            title,
+            subtitle: "TinyFC Rev 1 logger: IMU " + pyFixed(rows.rate || 0, 0)
+                + " Hz (+/-32 g, +/-4000 dps), barometer 100 Hz",
+            rocket: COSMIC_CARGO,
+            notes: ["IMU axes mapped to the rocket frame as x,y,z = " + axes.join(",") + " (chip axes).",
+                "About 0.5 s of data from before the start is kept."].concat(notes || []),
+        }, null, 2);
+        return files;
+    }
+
+    // Everything Export saves for one slot, as [path, text or bytes]: the .bin, the summary,
+    // <stem>_csv/ and <stem>_burnout/. There is one set for each flight number, and more than one
+    // only if pages are corrupted.
+    function exportFiles(bytes, stem, stamp, slot, boardName, axes, notes) {
+        const decoded = decode(bytes);
+        const flights = decoded.flights;
+        const summary = slotSummary(bytes, stamp, slot, boardName, decoded);
+        const files = [];
+        files.push([stem + ".bin", bytes], [stem + "_summary.txt", summary.text.replace(/\n/g, "\r\n")]);
+
+        for (const [number, flight] of [...flights.entries()].sort((a, b) => a[0] - b[0])) {
+            let flightStem = stem;
+            if (flights.size !== 1) {
+                flightStem = stem + "_flight" + number;
+            }
+            for (const [name, text] of Object.entries(csvFiles(flight))) {
+                files.push([flightStem + "_csv/" + name, text]);
+            }
+            const burnoutId = flightStem + "_burnout";
+            // A recording that carries its mounting (v6 and later) uses it. Then the board's current
+            // mounting, and its note, don't apply.
+            const header = flight.header || {};
+            let flightNotes;
+            if (header.mount === undefined) {
+                flightNotes = notes;
+            } else if (mountAxes(header.mount)) {
+                flightNotes = [];
+            } else {
+                flightNotes = ["The mounting wasn't set on the board when this was recorded, so the firmware used"
+                    + " the sled's (+y,-z,-x), and so does this."];
+            }
+            const title = "TinyFC " + (boardName || "unnamed board") + ", " + stamp + ", slot " + slot;
+            for (const [name, text] of Object.entries(burnoutFiles(flight, axes, burnoutId, title, flightNotes))) {
+                files.push([burnoutId + "/" + name, text]);
+            }
+        }
+        return { files, sum: summary };
+    }
+
+    const api = { decode, flightSummary, slotSummary, csvFiles, burnoutFiles, exportFiles, pyFixed, mountAxes };
+    if (typeof module !== "undefined") {
+        module.exports = api;
     } else {
-      while (j > 0 && mag[j - 1] >= 3.0) j--;
-      while (k < t.length - 1 && (mag[k + 1] >= 3.0 || (k + 50 < t.length && maxOf(mag, k + 1, k + 50) >= 3.0))) k++;
-      burnCut = k >= t.length - 1;
+        root.TinyDecode = api;
     }
-    const br = f.records.filter(r => r[0] === "baro" && r[2] >= P_MIN_RAW && r[2] <= P_MAX_RAW);
-    if (!br.length) return null;
-    const tb = br.map(r => sec(r[1]) - trig);
-    const alt = br.map(r => 44330.77 * (1 - Math.pow(r[2] / 64.0 / 101325, 0.190263)));
-    // the ground: the pad altitude the firmware stored (v7), else the barometer before the start (a barometer
-    // start fires 10 m up, so without v7's pad altitude its apogee is only "above the start point"); a stored pad
-    // altitude more than 30 m from the barometer before the start isn't believed
-    const h = f.header || {};
-    let pad = alt.filter((a, i) => tb[i] < -0.1); if (!pad.length) pad = alt.slice(0, 20);
-    let p0 = psum(pad, 0, pad.length) / pad.length, aboveStart = h.source === 2;
-    if (h.pad_alt_m !== undefined && Math.abs(h.pad_alt_m - p0) <= 30.0) { p0 = h.pad_alt_m; aboveStart = false; }
-    const agl = alt.map(a => a - p0), nb = agl.length;
-    const med = agl.map((a, i) => i === 0 || i === nb - 1 ? a : [agl[i - 1], a, agl[i + 1]].sort((x, y) => x - y)[1]);
-    let b0 = tb.findIndex(x => x >= 0); if (b0 < 0) b0 = 0;
-    let b1 = nb, top = -1e30;
-    for (let i = b0; i < nb - 300; i++) {
-      top = Math.max(top, med[i]);
-      if (tb[i] >= 1.0 && top - agl[i] > 5.0 && maxOf(agl, i, i + 300) - minOf(agl, i, i + 300) < 1.0) { b1 = i; break; }
-    }
-    const lo = b1 > b0 ? b0 : 0, hi = b1 > b0 ? b1 : nb;
-    let ia = lo; for (let i = lo + 1; i < hi; i++) if (med[i] > med[ia]) ia = i;
-    const n = { apogee: med[ia], t_apogee: tb[ia], boost_g: maxOf(mag, 0, k + 1), burn: t[k] - t[j], burn_by_axis: byAxis,
-                eject_g: null, t_eject: null, clipped: false, descent: null, t_land: null, above_start: aboveStart,
-                burn_cut: burnCut, climbing_at_end: b1 === nb && ia >= nb - 50,
-                baro_end: t[t.length - 1] - tb[nb - 1] > 2.0 ? tb[nb - 1] : null };
-    let land = null;
-    if (!n.climbing_at_end)
-      for (let i = ia; i < nb - 300; i++) if (maxOf(agl, i, i + 300) - minOf(agl, i, i + 300) < 1.0) { land = i; break; }
-    if (land !== null && land - ia > 200) n.t_land = tb[land];
-    const end = n.t_land === null ? tb[ia] + 10 : Math.min(tb[ia] + 10, n.t_land - 1.0);
-    const win = []; if (!n.climbing_at_end && !burnCut) for (let i = k + 1; i < t.length; i++) if (t[i] < end) win.push(i);
-    if (win.length) {
-      let ie = win[0]; for (const i of win) if (mag[i] > mag[ie]) ie = i;
-      if (mag[ie] >= 3.0) {
-        n.eject_g = mag[ie]; n.t_eject = t[ie];
-        n.clipped = win.some(i => Math.max(Math.abs(rows[i][1][0]), Math.abs(rows[i][1][1]), Math.abs(rows[i][1][2])) >= 32760);
-      }
-    }
-    if (n.t_land !== null) {
-      const t0 = n.t_eject !== null ? n.t_eject + 2.0 : tb[ia] + Math.max(1.0, 0.4 * (n.t_land - tb[ia])), xs = [], ys = [];
-      for (let i = ia; i < land; i++) if (t0 <= tb[i] && tb[i] <= n.t_land - 0.5) { xs.push(tb[i]); ys.push(agl[i]); }
-      if (xs.length >= 50) {
-        const mx = psum(xs, 0, xs.length) / xs.length, my = psum(ys, 0, ys.length) / ys.length;
-        let sxx = 0, sxy = 0;
-        for (let i = 0; i < xs.length; i++) { sxx += (xs[i] - mx) ** 2; sxy += (xs[i] - mx) * (ys[i] - my); }
-        n.descent = sxx ? -sxy / sxx : null;
-      }
-    }
-    let spin = 0;
-    for (let i = 0; i < rows.length; i++) if (t[i] >= 0 && t[i] <= tb[ia]) {
-      const s = rows[i][1]; spin = Math.max(spin, Math.sqrt(s[3] * s[3] + s[4] * s[4] + s[5] * s[5]));
-    }
-    n.spin = spin * GYR_DPS_PER_LSB;
-    const st = f.records.filter(r => r[0] === "status");
-    // a loop, not Math.min(...list): spreading a long list (a long recording's status records) overflows the stack
-    if (st.length) { let lo = Infinity, hi = -Infinity; for (const r of st) { lo = Math.min(lo, r[2]); hi = Math.max(hi, r[2]); } n.batt = [lo / 1000, hi / 1000]; }
-    else n.batt = null;
-    return n;
-  }
-
-  // dropped pages and IMU overruns from before each reset (the end page only counts since the last one); the
-  // overrun count runs from power-up, so only its rise over the stretch counts (counts_before_resets())
-  function countsBeforeResets(f) {
-    let d = 0, o = 0, first = null, last = null;
-    for (const r of f.records) {
-      if (r[0] === "status") { if (first === null) first = r; last = r; }
-      else if (r[0] === "event" && r[2] === EV_RESUMED && last !== null) {
-        o += ((last[4] - first[4]) % 65536 + 65536) % 65536; d += last[5]; first = last = null;
-      }
-    }
-    return [d, o];
-  }
-
-  function logOk(f) {
-    const good = f.pages.filter(p => p.crc_ok);
-    const seqs = good.map(p => p.seq), types = good.map(p => p.type), e = f.end || {};   // flash order
-    const problems = [], bad = f.pages.length - good.length;
-    if (bad) problems.push(bad + " page" + (bad > 1 ? "s" : "") + " failed the CRC (data missing)");
-    for (let i = 1; i < seqs.length; i++) if (seqs[i] !== seqs[i - 1] + 1) { problems.push("sequence gaps"); break; }
-    if (!types.includes(1)) problems.push("no header page");
-    if (!types.includes(3)) problems.push("no end page (power lost?)");
-    const [d0, o0] = countsBeforeResets(f);
-    const d = (e.dropped_pages || 0) + d0, fe = e.flash_errors || 0, o = (e.imu_overruns || 0) + o0;
-    if (d || fe || o) problems.push("dropped " + d + ", flash errors " + fe + ", overruns " + o);
-    return problems;
-  }
-
-  // numbers as Python's %.Nf writes them (pyFixed, below: ties round half to even, as Python does)
-  const fx = (v, d) => pyFixed(v, d);
-
-  // firmware v6+: what the shadow flight logic and Kalman filter decided, in one line (null before v6);
-  // the same text as decode_log.py's shadow_line()
-  const NOFIRE_WHY = { 1: "after an unexpected reset", 2: "below 30 m", 3: "landed before the fire delay ran out" };
-  const SAFE_WHY = { 1: "launch before it was ready", 2: "barometer gap in flight", 3: "a sensor failed its check at boot",
-                     4: "accelerometer gap in flight", 5: "barometer stuck in flight",
-                     6: "no apogee call in time (a flight below 30 m)", 7: "no burnout in time" };
-  const FL_STATES = ["INIT", "PAD", "BOOST", "COAST", "DESCENT", "LANDED", "SAFE"];
-  // a height event's arg in metres: int16 decimetres in v6, uint16 from v7 (logfmt.h)
-  const dmM = (a, fw) => (fw >= 7 || a < 32768 ? a : a - 65536) / 10;
-  function shadowLine(f) {
-    const ev = f.records.filter(r => r[0] === "event").map(r => [r[1], r[2], r[3]]);
-    if (!ev.some(e => e[1] >= 5)) return null;
-    const fw = (f.header || {}).fw_version !== undefined ? f.header.fw_version : 7;   // no header: the newest
-    const tt = triggerTime(f), t0 = tt !== null ? tt : ev[0][0];
-    const Ts = t => T((t - t0) / 1e6);
-    const dm = a => dmM(a, fw);
-    const got = {}; for (const e of ev) if (!(e[1] in got)) got[e[1]] = [e[0], e[2]];
-    for (const e of ev) if (e[1] === 8) got[8] = [e[0], e[2]];        // the last burnout: a chuff logs one before it
-    const parts = [];
-    if (got[5] && got[5][1] === 0 && !got[6]) parts.push("not ready at the start (it needs 2 s still and nose-up first)");
-    else if (got[5] && got[5][1] === 6 && !got[13]) parts.push("had given up before the recording started (the reason wasn't kept)");
-    else if (!got[7] && !got[13]) parts.push("ready, no launch seen");
-    if (got[7]) parts.push("launch " + Ts(got[7][0] - got[7][1] * 1000));
-    if (got[8]) parts.push("burnout " + Ts(got[8][0] - got[8][1] * 1000));
-    if (got[9]) parts.push("apogee " + Ts(got[9][0]) + " at " + fx(dm(got[9][1]), 1) + " m");
-    if (got[14]) parts.push("Kalman apogee " + Ts(got[14][0]) + " at " + fx(dm(got[14][1]), 1) + " m");
-    if (got[10]) parts.push("would fire " + Ts(got[10][0]));
-    if (got[11]) parts.push("would not fire: " + (NOFIRE_WHY[got[11][1]] || "?"));
-    if (got[12]) parts.push("landed " + Ts(got[12][0]));
-    if (got[13]) parts.push("gave up: " + (SAFE_WHY[got[13][1]] || "?"));
-    return parts.join("; ");
-  }
-
-  function flightSummary(f, boardName) {
-    const n = flightNumbers(f), problems = logOk(f), h = f.header || {}, L = [];
-    const bench = isBench(f);
-    const resets = f.records.filter(r => r[0] === "event" && r[2] === EV_RESUMED).map(r => [r[1], r[3]]);
-    if (bench) {
-      L.push("Bench recording (started from the PC), " + fx((f.records[f.records.length - 1][1] - f.records[0][1]) / 1e6, 0) + " s");
-      if (n && n.batt) L.push("Battery     " + fx(n.batt[0], 2) + "-" + fx(n.batt[1], 2) + " V");
-    } else if (n) {
-      if (n.climbing_at_end)
-        L.push("Apogee      at least " + fx(n.apogee, 1) + " m" + (n.above_start ? " above the start point" : "") +
-               " (the recording ended while still climbing, " + T(n.t_apogee) + ")");
-      else
-        L.push("Apogee      " + fx(n.apogee, 1) + " m" + (n.above_start ? " above the start point (barometer start, about 10 m up)" : "") +
-               " at " + T(n.t_apogee));
-      let acc = fx(n.boost_g, 1) + " g during boost";
-      if (n.eject_g) acc += ", " + (n.clipped ? ">" : "") + fx(n.eject_g, 0) + " g at ejection (" + T(n.t_eject) + ")" +
-                            (n.clipped ? ", sensor limit reached" : "");
-      L.push("Max accel   " + acc);
-      if (n.burn_cut) L.push("Burn        at least " + fx(n.burn, 2) + " s (the recording ended during the burn)");
-      else L.push("Burn        " + fx(n.burn, 2) + " s " + (n.burn_by_axis ? "until thrust ended" : "above 3 g"));
-      if (n.t_land) L.push(n.descent !== null ? "Descent     " + fx(n.descent, 1) + " m/s, landed " + T(n.t_land, 0)
-                                              : "Landed      " + T(n.t_land, 0));
-      L.push("Max spin    " + fx(n.spin, 0) + " deg/s on the way up");
-      if (n.batt) L.push("Battery     " + fx(n.batt[0], 2) + "-" + fx(n.batt[1], 2) + " V");
-      if (n.baro_end !== null) L.push("Barometer   no usable readings after " + T(n.baro_end) + ": the heights above come from before that");
-    } else L.push(noNumbersWhy(f));
-    if (resets.length) {
-      const tt = triggerTime(f), t0 = tt !== null ? tt : resets[0][0];
-      // RESUMED's argument: the reset flags >> 16; bit 13 a watchdog reset (about 8 s before the board is back)
-      L.push("Reset       the board reset " + resets.length + " time" + (resets.length > 1 ? "s" : "") + " during the recording and carried on: " +
-             resets.map(([t, a]) => "at " + T((t - t0) / 1e6) + " (" + (a & 0x2000 ? "watchdog, about 8 s missing" : "under 1 s missing") + ")").join(", "));
-    }
-    const sh = shadowLine(f);
-    if (sh) L.push("Shadow      " + sh);
-    L.push("Log         " + (problems.length ? problems.join("; ") : "OK") + " (" + f.pages.length + " pages)");
-    if ((h.build_flags || 0) & BUILD_TEST) L.push("Build       TEST BUILD (tests/flighttest.c): not flight firmware");
-    L.push("Board       " + (boardName || "unnamed") + (h.uid ? " (ID " + h.uid + ")" : "") + ", firmware v" +
-           (h.fw_version !== undefined ? h.fw_version : "?"));
-    return L;
-  }
-
-  // the whole _summary.txt for one slot's download (one block per flight number found in it)
-  function slotSummary(bytes, stamp, slot, boardName, decoded) {
-    const { flights, problems } = decoded || decode(bytes);
-    const out = [], nums = [...flights.keys()].sort((a, b) => a - b);
-    if (!nums.length) return { text: "TinyFC recording " + stamp + ", slot " + slot + "\n\nNo readable recording in the data.\n", ok: false, lines: [] };
-    let ok = nums.length === 1 && !problems.length, lines = [];
-    for (const num of nums) {
-      const f = flights.get(num);
-      const L = flightSummary(f, boardName);
-      if (logOk(f).length) ok = false;
-      lines = lines.concat(L);
-      out.push("TinyFC recording " + stamp + ", slot " + slot + (nums.length > 1 ? ", flight " + num : "") + "\n\n" + L.join("\n") + "\n");
-    }
-    if (problems.length) out.push("\nProblems:\n" + problems.slice(0, 20).join("\n") + "\n");
-    const bench = [...flights.values()].some(isBench);
-    return { text: out.join("\n"), ok, lines, bench, problems };
-  }
-
-  // ---- files, exactly as decode_log.py's write_csvs() and write_burnout() write them
-
-  // Python's "%.<d>f": the exact value of the double, rounded half to even, and a minus sign kept on -0.
-  // toFixed() rounds exact ties up instead; ties happen (a pressure ending in .0625 Pa at 3 decimals), so
-  // they're redone digit by digit from the exact decimal expansion.
-  function pyFixed(x, d) {
-    if (Object.is(x, -0)) return "-" + (0).toFixed(d);
-    const y = Math.abs(x) * 10 ** d;
-    if (y - Math.floor(y) !== 0.5) return x.toFixed(d);
-    const exact = Math.abs(x).toFixed(100), dot = exact.indexOf(".");      // every digit of this double
-    const keep = exact.slice(0, dot + 1 + d), rest = exact.slice(dot + 1 + d);
-    const cmp = rest[0] > "5" ? 1 : rest[0] < "5" ? -1 : /[1-9]/.test(rest.slice(1)) ? 1 : 0;
-    const digits = keep.replace(".", ""), last = +digits[digits.length - 1];
-    let n = BigInt(digits);
-    if (cmp > 0 || (cmp === 0 && last % 2 === 1)) n += 1n;
-    let t = n.toString().padStart(d + 1, "0");
-    t = d ? t.slice(0, t.length - d) + "." + t.slice(t.length - d) : t;
-    return (x < 0 ? "-" : "") + t;
-  }
-  // Python's str() of a float (shortest round trip, like JS, but "4.0" not "4")
-  const pyFloat = x => Number.isInteger(x) ? x.toFixed(1) : String(x);
-  const CRLF = "\r\n";                          // Python's csv module ends lines this way
-  const EVENT_NAMES = { 1: "launch_trigger", 2: "end", 3: "bench_trigger", 4: "resumed",
-    5: "fl_state", 6: "fl_pad", 7: "fl_launch", 8: "fl_burnout", 9: "fl_apogee", 10: "fl_fire",
-    11: "fl_nofire", 12: "fl_landed", 13: "fl_safe", 14: "kf_apogee" };
-  const PAGE_TYPES = { 1: "header", 2: "data", 3: "end" };
-
-  // events.csv's decoded value (event_value() in decode_log.py)
-  function eventValue(code, arg, t, fw) {
-    if (code === 9 || code === 10 || code === 14) return fx(dmM(arg, fw), 1) + " m";
-    if (code === 7 || code === 8) return "at t=" + pyFixed(sec(t - arg * 1000), 6) + " s";
-    if (code === 11) return NOFIRE_WHY[arg] || "?";
-    if (code === 13) return SAFE_WHY[arg] || "?";
-    if (code === 5) return FL_STATES[arg] || "?";
-    return "";
-  }
-
-  function csvFiles(f) {
-    const out = {}, fw = (f.header || {}).fw_version !== undefined ? f.header.fw_version : 7;
-    let L = ["t_s,ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps,ax,ay,az,gx,gy,gz"];
-    for (const [t, s] of imuTimeline(f))
-      L.push(pyFixed(t, 6) + "," + s.slice(0, 3).map(v => pyFixed(v * ACC_G_PER_LSB, 5)).join(",") + "," +
-             s.slice(3).map(v => pyFixed(v * GYR_DPS_PER_LSB, 3)).join(",") + "," + s.join(","));
-    out["imu.csv"] = L.join(CRLF) + CRLF;
-    L = ["t_s,pressure_pa,temp_c,p_raw,t_raw"];
-    for (const r of f.records) if (r[0] === "baro")
-      L.push(pyFixed(sec(r[1]), 6) + "," + pyFixed(r[2] / 64, 3) + "," + pyFixed(r[3] / 65536, 4) + "," + r[2] + "," + r[3]);
-    out["baro.csv"] = L.join(CRLF) + CRLF;
-    L = ["t_s,batt_v,vdda_v,imu_overruns,dropped_pages,flags"];
-    for (const r of f.records) if (r[0] === "status")
-      L.push(pyFixed(sec(r[1]), 6) + "," + pyFloat(r[2] / 1000) + "," + pyFloat(r[3] / 1000) + "," + r[4] + "," + r[5] + "," + r[6]);
-    out["status.csv"] = L.join(CRLF) + CRLF;
-    L = ["t_s,code,name,arg,value"];
-    for (const r of f.records) if (r[0] === "event")
-      L.push(pyFixed(sec(r[1]), 6) + "," + r[2] + "," + (EVENT_NAMES[r[2]] || "?") + "," + r[3] + "," + eventValue(r[2], r[3], r[1], fw));
-    out["events.csv"] = L.join(CRLF) + CRLF;
-    L = ["offset,seq,type,flags,used,crc_ok"];
-    for (const p of f.pages) L.push("0x" + hex6(p.offset) + "," + p.seq + "," + (PAGE_TYPES[p.type] || p.type) + "," + p.flags + "," + p.used + "," + (p.crc_ok ? "True" : "False"));
-    out["pages.csv"] = L.join(CRLF) + CRLF;
-    return out;
-  }
-
-  // a Burnout (rocket-data-visualizer) flight folder: IMU in the rocket frame (+z to the nose), m/s2 and rad/s
-  const G = 9.80665;
-  const COSMIC_CARGO = { diameter_mm: 24.8, length_mm: 424, nose_mm: 73, payload_mm: 81, coupler_mm: 10,
-    fins: 3, fin_root_mm: 70, fin_tip_mm: 35, fin_span_mm: 45, fin_sweep_mm: 35 };
-  // axes: the mounting to use if the recording doesn't carry its own (before v6); one that does always uses it
-  function burnoutFiles(f, axes, id, title, notes) {
-    axes = recordingAxes(f, axes);
-    const m = axes.map(a => [a[0] === "-" ? -1 : 1, "xyz".indexOf(a[a.length - 1])]);
-    const ka = ACC_G_PER_LSB * G, kg = GYR_DPS_PER_LSB * Math.PI / 180, out = {};
-    let L = ["t_s,ax,ay,az,gx,gy,gz"];
-    const rows = imuTimeline(f);
-    for (const [t, s] of rows)
-      // (sg * raw || 0): in Python that product is an integer, so a negated 0 stays 0, never -0
-      L.push(pyFixed(t, 6) + "," + m.map(([sg, i]) => pyFixed((sg * s[i] || 0) * ka, 4)).join(",") + "," + m.map(([sg, i]) => pyFixed((sg * s[3 + i] || 0) * kg, 5)).join(","));
-    out["imu.csv"] = L.join("\n") + "\n";
-    L = ["t_s,pressure_pa,temp_c"];
-    for (const r of f.records) if (r[0] === "baro") L.push(pyFixed(sec(r[1]), 6) + "," + pyFixed(r[2] / 64, 3) + "," + pyFixed(r[3] / 65536, 3));
-    out["baro.csv"] = L.join("\n") + "\n";
-    L = ["t_s,event,value,gate_driven"];
-    for (const r of f.records) if (r[0] === "event" && (r[2] === 1 || r[2] === 3)) L.push(pyFixed(sec(r[1]), 6) + ",launch,,");
-    out["events.csv"] = L.join("\n") + "\n";
-    out["meta.json"] = JSON.stringify({ id, title,
-      subtitle: "TinyFC Rev 1 logger: IMU " + pyFixed(rows.rate || 0, 0) + " Hz (+/-32 g, +/-4000 dps), barometer 100 Hz",
-      rocket: COSMIC_CARGO,
-      notes: ["IMU axes mapped to the rocket frame as x,y,z = " + axes.join(",") + " (chip axes).",
-              "About 0.5 s of data from before the start is kept."].concat(notes || []) }, null, 2);
-    return out;
-  }
-
-  // everything Export saves for one slot, as [path, text or bytes]: the .bin, the summary, <stem>_csv/ and
-  // <stem>_burnout/ (one set per flight number; more than one only if pages are corrupted)
-  function exportFiles(bytes, stem, stamp, slot, boardName, axes, notes) {
-    const dec = decode(bytes), { flights } = dec, sum = slotSummary(bytes, stamp, slot, boardName, dec), files = [];
-    files.push([stem + ".bin", bytes], [stem + "_summary.txt", sum.text.replace(/\n/g, "\r\n")]);
-    for (const [num, f] of [...flights.entries()].sort((a, b) => a[0] - b[0])) {
-      const st = stem + (flights.size === 1 ? "" : "_flight" + num);
-      for (const [n, t] of Object.entries(csvFiles(f))) files.push([st + "_csv/" + n, t]);
-      const bid = st + "_burnout";
-      // a recording that carries its mounting (v6+) uses it: the board's current one, and its note, don't apply
-      const h = f.header || {}, own = h.mount !== undefined;
-      const fnotes = !own ? notes : mountAxes(h.mount) ? [] :
-        ["The mounting wasn't set on the board when this was recorded, so the firmware used the sled's (+y,-z,-x), and so does this."];
-      for (const [n, t] of Object.entries(burnoutFiles(f, axes, bid, "TinyFC " + (boardName || "unnamed board") + ", " + stamp + ", slot " + slot, fnotes)))
-        files.push([bid + "/" + n, t]);
-    }
-    return { files, sum };
-  }
-
-  const api = { decode, flightSummary, slotSummary, csvFiles, burnoutFiles, exportFiles, pyFixed, mountAxes };
-  if (typeof module !== "undefined") module.exports = api; else root.TinyDecode = api;
 })(this);

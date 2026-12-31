@@ -91,7 +91,7 @@
   }
 
   class Fake {
-    constructor(dev) { this.dev = dev; this.name = "fake ST-Link"; this.version = "fake ST-Link V2-1 J40"; this.swd = false; }
+    constructor(dev) { this.device = dev; this.name = "fake ST-Link"; this.version = "fake ST-Link V2-1 J40"; this.swd = false; }
     async open() {}
     async targetVolts() { return 3.29; }
     async connect() { await new Promise(r => setTimeout(r, FAKE.slowMs || 1));
