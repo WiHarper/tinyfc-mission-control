@@ -819,7 +819,7 @@ async function doExport() {
         saveFile(stem + ".zip", zip, "application/zip");
         app.partial.delete(key);
         report("download started: " + stem + ".zip, " + (zip.size / 1048576).toFixed(1)
-            + " MB (check it's in Downloads before erasing)", "ok");
+            + " MB", "ok");
 
         let id = null;
         if (app.flash && app.flash.rec) {
@@ -2367,19 +2367,19 @@ byId("erase").onclick = () => {
     });
     let warning;
     if (unsaved.length) {
-        warning = "<span class='bad'>" + which(unsaved) + " hasn't been exported.</span>";
+        warning = "<span class='bad'>" + which(unsaved) + " hasn't been exported.</span> ";
     } else if (earlier.length) {
         warning = "<span class='bad'>" + which(earlier)
-            + " was downloaded in an earlier session.</span>";
+            + " was downloaded in an earlier session.</span> ";
     } else {
-        warning = "Check the exported .zip is in your Downloads first.";
+        warning = "";
     }
     // The flash as shown now. doErase checks it is still the same before it erases.
     app.confirm = {
         uid: app.uid,
         signature: flashSignature(),
         text: "Everything on " + escapeHtml(boardName() || "this board") + "'s flash will be gone. "
-            + warning + " Type ERASE to go ahead.",
+            + warning + "Type ERASE to go ahead.",
     };
     byId("confirmInput").value = "";
     render();
