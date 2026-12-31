@@ -1228,7 +1228,7 @@ async function mainLoop(link) {
         if (app.wantDisconnect) {
             // This leaves debug mode. The board keeps running as it was.
             await app.link.close();
-            dropDevice("disconnected: the ST-Link is free for other programs");
+            dropDevice("disconnected");
             return;
         }
         try {
@@ -1824,8 +1824,8 @@ function hero(status) {
     const subs = {
         none: "not exported yet",
         problems: "downloaded; the recording has problems (see the summary)",
-        earlier: "downloaded in an earlier session: check the .zip is in your files",
-        now: "downloaded: check the .zip is in your files",
+        earlier: "downloaded in an earlier session",
+        now: "downloaded",
     };
     if (exported === "none") {
         return { tone: "warn", title: "Recording saved", sub: subs[exported] + next, subTone: "warn" };
@@ -2017,7 +2017,7 @@ function recordingSection(status) {
     if (!recording || recording.unreadable) {
         return row("Contents", "not a TinyFC recording", "warn");
     }
-    let html = row("Flight", "#" + recording.flight);
+    let html = "";
     let startedBy = SOURCES[recording.source] || "source " + recording.source;
     if (recording.resumed) {
         html += row("Started by", startedBy + ", resumed after a reset", "warn");
@@ -2370,7 +2370,7 @@ byId("erase").onclick = () => {
         warning = "<span class='bad'>" + which(unsaved) + " hasn't been exported.</span>";
     } else if (earlier.length) {
         warning = "<span class='bad'>" + which(earlier)
-            + " was downloaded in an earlier session: check the .zip is still in your files.</span>";
+            + " was downloaded in an earlier session.</span>";
     } else {
         warning = "Check the exported .zip is in your Downloads first.";
     }
