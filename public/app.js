@@ -177,6 +177,7 @@ const app = {
     renaming: null,             // the rename form is open: { uid }
     opening: false,             // an ST-Link is being opened, so don't start a second loop
     wantDisconnect: false,
+    connectedAt: 0,             // when the ST-Link was opened (Date.now())
     loop: null,
     zeroAltitude: null,         // the live view's altitude zero, in m
     rateStart: null,            // where the IMU rate measurement started
@@ -1323,6 +1324,7 @@ async function useDevice(device) {
     }
     app.opening = false;
     app.link = link;
+    app.connectedAt = Date.now();
     app.khz = SPEEDS[0];
     app.uid = null;
     report("ST-Link found: " + link.version);
@@ -2159,10 +2161,10 @@ function render() {
         && !app.confirm && !app.renaming);
     const bench = ready && status.state === BENCH;
     const hasBlankSlot = !!(app.flash && app.flash.slots.length && app.flash.slots.some(used => !used));
-    // Connect and Disconnect share one place in the bar. Export is beside them.
+    // Connect and Disconnect share one place in the bar. Export is beside them, greyed out until a
+    // board answers.
     byId("connect").hidden = linked;
     byId("disconnect").hidden = !linked;
-    byId("export").hidden = !linked;
     byId("export").disabled = !ready;
     byId("erase").disabled = !bench;
     // With fault 3 the board refuses.
@@ -2219,7 +2221,14 @@ byId("connect").onclick = async () => {
     }
 };
 
+// Disconnect appears where Connect was, so the second click of a double-click on Connect lands on
+// it. Ignore clicks in its first second.
+const DISCONNECT_GUARD_MS = 1000;
+
 byId("disconnect").onclick = () => {
+    if (Date.now() - app.connectedAt < DISCONNECT_GUARD_MS) {
+        return;
+    }
     if (app.link) {
         app.wantDisconnect = true;
         jobs = [];
