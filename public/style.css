@@ -278,10 +278,11 @@ button:active:not(:disabled) { transform: scale(0.96); }
   #att .big { font-size: 18px; }
   /* Fixed widths, room for 180.0 and -180, so nothing moves as the angles change. Too little room
      for the view buttons beside three-digit angles, so they always have their own row. */
-  #tilt, #roll { display: inline-block; text-align: right; }
+  #tilt, #roll { display: inline-block; text-align: left; }
   #tilt { min-width: 6ch; }
   #roll { min-width: 5ch; }
-  #viewBar { flex-basis: 100%; margin: 0; }
+  #viewBar { flex-basis: 100%; justify-content: flex-start; margin: 0; }
+  #resetHeading { margin-left: -10px; }    /* its text lines up with "Tilt" above it */
   #viewBar button { min-height: 36px; }
   #strip { flex-wrap: wrap; row-gap: 6px; padding: 26px 4px 8px; }
   .cell { flex: 1 1 30%; padding: 0 8px; }
