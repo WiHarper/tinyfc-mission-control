@@ -1,4 +1,4 @@
-# Mission Control
+# TinyFC Mission Control
 
 The ground station for the [TinyFC](https://github.com/WiHarper/tinyfc-firmware) flight logger. It runs in Chrome
 and talks to the board through an ST-Link over WebUSB, using the SWD wires the board is programmed through. There's

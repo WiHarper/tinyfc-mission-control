@@ -1,12 +1,19 @@
-/* TinyFC Mission Control. Colours and controls from Burnout (rocket-data-visualizer), which takes them from
-   wilsonharper.net: dark is the site's theme, light its counterpart. */
+/* TinyFC Mission Control. The colours and controls come from Burnout (rocket-data-visualizer), which takes
+   them from wilsonharper.net: dark is the site's theme, and light is its counterpart.
+   The layout is one full window. On a computer: the 3D view, the side panel beside it, and the control bar
+   under both. On a phone (820 px wide or less): tabs, with the control bar above them. */
+
+/* ---------------- colours */
+
 :root, [data-theme=dark] {
   color-scheme: dark;
   --page: #1c1c1d; --card: #212529; --raised: #2c3237; --raised2: #343b41; --line: #424246;
   --text: #e8e8e8; --strong: #ffffff; --soft: #bdbdbd; --muted: #9c9c9c;
   --accent: #2698ba; --accent2: #2fa9cd; --accent-text: #4cb6d6; --on-accent: #ffffff;
   --shadow: 0 8px 30px rgba(0, 0, 0, 0.5); --ok: #3ccf6b; --warn: #f29105; --bad: #ff6b78;
-  --ov: 28, 28, 29; --ov-text: #f2f2f2; --ov-soft: #bdbdbd; --ov-muted: #9c9c9c; --ov-btn: rgba(44, 50, 55, 0.85); --ov-line: #50555a; --ov-rule: rgba(255, 255, 255, 0.12);
+  /* the overlay on the 3D view */
+  --ov: 28, 28, 29; --ov-text: #f2f2f2; --ov-soft: #bdbdbd; --ov-muted: #9c9c9c;
+  --ov-btn: rgba(44, 50, 55, 0.85); --ov-line: #50555a; --ov-rule: rgba(255, 255, 255, 0.12);
 }
 [data-theme=light] {
   color-scheme: light;
@@ -14,12 +21,21 @@
   --text: #1b1d20; --strong: #000000; --soft: #454a50; --muted: #5c6166;
   --accent: #2698ba; --accent2: #1f86a5; --accent-text: #19708a; --on-accent: #ffffff;
   --shadow: 0 8px 30px rgba(0, 0, 0, 0.14); --ok: #00873a; --warn: #b26b00; --bad: #c62828;
-  --ov: 241, 242, 243; --ov-text: #1b1d20; --ov-soft: #454a50; --ov-muted: #5c6166; --ov-btn: rgba(255, 255, 255, 0.9); --ov-line: #c4c8cd; --ov-rule: rgba(0, 0, 0, 0.12);
+  --ov: 241, 242, 243; --ov-text: #1b1d20; --ov-soft: #454a50; --ov-muted: #5c6166;
+  --ov-btn: rgba(255, 255, 255, 0.9); --ov-line: #c4c8cd; --ov-rule: rgba(0, 0, 0, 0.12);
 }
+
+/* ---------------- basics */
 
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--page); color: var(--text); font: 13px Roboto, "Segoe UI", system-ui, sans-serif; }
 [hidden] { display: none !important; }
+.ok { color: var(--ok); }
+.warn { color: var(--warn); }
+.bad { color: var(--bad); }
+.muted { color: var(--muted); }
+.mono { font-family: "Geist Mono", ui-monospace, monospace; font-size: 12px; }
+.help { color: var(--muted); font-size: 12px; padding: 3px 0 5px; line-height: 1.4; }
 
 button { background: var(--raised); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 5px 10px; font: inherit; cursor: pointer; white-space: nowrap; }
 button:hover:not(:disabled) { border-color: var(--accent); color: var(--strong); }
@@ -30,44 +46,59 @@ button.quiet { background: transparent; border-color: transparent; color: var(--
 button.quiet:hover:not(:disabled) { background: var(--raised); border-color: var(--line); color: var(--strong); }
 button.danger { color: var(--bad); }
 button.danger:hover:not(:disabled) { border-color: var(--bad); color: var(--bad); }
-input[type=text] { font: 14px "Geist Mono", ui-monospace, monospace; padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--page); color: var(--text); }
+/* a button with an icon */
+button:has(> svg.i) { display: inline-flex; align-items: center; gap: 7px; }
+svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.ico { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 28px; padding: 0; }
+.ico svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
-/* one full-window app: the 3D stage and the side column above one control bar */
-/* pinned to the visible window's edges: a height unit (100vh, 100dvh) can come out taller than the window an
-   installed app gets on Android, which pushed the button bar off the bottom */
+/* 16 px text, so a phone doesn't zoom into the field */
+input[type=text] { font: 16px "Geist Mono", ui-monospace, monospace; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--page); color: var(--text); }
+
+/* ---------------- the window */
+
+/* Pinned to the window's edges. A height unit (100vh, 100dvh) can come out taller than the window an
+   installed app gets on Android, which pushed the control bar off the bottom. */
 #app { position: fixed; inset: 0; display: flex; flex-direction: column; overflow: hidden; }
 #main { flex: 1; min-height: 0; display: flex; }
 #stage { position: relative; flex: 1; min-width: 0; overflow: hidden; background: var(--page); }
 #c3d { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
 #c3d:active { cursor: grabbing; }
 
-/* overlay on the 3D view, fading into the scene like Burnout's HUD */
+/* ---------------- the overlay on the 3D view, fading into the scene like Burnout's */
+
 .ov { position: absolute; left: 0; right: 0; color: var(--ov-text); pointer-events: none; z-index: 2; }
 .ov button { pointer-events: auto; }
-#ovTop { top: 0; padding: calc(14px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) 34px calc(16px + env(safe-area-inset-left)); display: flex; gap: 16px; align-items: flex-start;
-  background: linear-gradient(rgba(var(--ov), 0.85), rgba(var(--ov), 0.4) 60%, rgba(var(--ov), 0)); }
+.ov button.quiet { color: var(--ov-soft); }
+.ov button.quiet:hover:not(:disabled) { background: var(--ov-btn); border-color: var(--ov-line); color: var(--ov-text); }
+
+#ovTop {
+  top: 0; display: flex; gap: 16px; align-items: flex-start;
+  padding: calc(14px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) 34px calc(16px + env(safe-area-inset-left));
+  background: linear-gradient(rgba(var(--ov), 0.85), rgba(var(--ov), 0.4) 60%, rgba(var(--ov), 0));
+}
 #who { min-width: 0; flex: 1; }
 #name { font: 600 22px "Geist Mono", ui-monospace, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #sub { display: flex; align-items: center; gap: 10px; margin-top: 4px; font-size: 12px; color: var(--ov-soft); flex-wrap: wrap; }
-#state { font: 600 11px Roboto, system-ui, sans-serif; letter-spacing: 0.06em; padding: 2px 7px; border-radius: 3px; background: #343b41; color: #f2f2f2; }
-#state.ok { background: #1f6b3f; } #state.rec { background: #b71c1c; } #state.bad { background: #8a1c1c; } #state.wait { background: #2698ba; }
+#state { font: 500 12px Roboto, system-ui, sans-serif; padding: 2px 8px; border-radius: 4px; background: #343b41; color: #f2f2f2; }
+#state.ok { background: #1f6b3f; }
+#state.rec { background: #b71c1c; }
+#state.bad { background: #8a1c1c; }
+#state.wait { background: #2698ba; }
 #uid { font-family: "Geist Mono", ui-monospace, monospace; color: var(--ov-muted); }
+
 #att { text-align: right; flex: none; }
 #att .big { font: 600 24px "Geist Mono", ui-monospace, monospace; line-height: 1.15; }
 #att .lab { font-size: 11px; color: var(--ov-muted); }
 #viewBar { display: flex; gap: 8px; justify-content: flex-end; margin-top: 10px; }
 
-.seg { display: inline-flex; border: 1px solid var(--ov-line); border-radius: 5px; overflow: hidden; }
+.seg { display: inline-flex; border: 1px solid var(--ov-line); border-radius: 8px; overflow: hidden; }
 .seg button { border: 0; border-radius: 0; background: var(--ov-btn); color: var(--ov-soft); padding: 4px 10px; }
 .seg button + button { border-left: 1px solid var(--ov-line); }
 .seg button.on { background: var(--accent); color: #fff; }
 .seg button:hover:not(.on) { color: var(--ov-text); }
-.ov button.quiet { color: var(--ov-soft); }
-.ov button.quiet:hover:not(:disabled) { background: var(--ov-btn); border-color: var(--ov-line); color: var(--ov-text); }
 
-
-
-/* readout strip over the bottom of the 3D view: label, value and unit, and a small bar */
+/* the readouts along the bottom of the 3D view: a label, the value and its unit, and a small bar */
 #strip { bottom: 0; display: flex; padding: 40px 8px 12px; background: linear-gradient(rgba(var(--ov), 0), rgba(var(--ov), 0.85) 35%, rgba(var(--ov), 0.95)); }
 .cell { flex: 1; min-width: 0; padding: 0 10px; border-left: 1px solid var(--ov-rule); }
 .cell:first-child { border-left: 0; }
@@ -77,38 +108,58 @@ input[type=text] { font: 14px "Geist Mono", ui-monospace, monospace; padding: 6p
 .cell .bar { position: relative; height: 3px; margin-top: 6px; background: var(--ov-rule); border-radius: 2px; }
 .cell .bar i { position: absolute; top: -2px; width: 3px; height: 7px; border-radius: 1px; background: var(--c, #2698ba); transform: translateX(-50%); }
 
-/* side column: what the board says, the flash, the last export, the activity log */
-#side { width: 340px; flex: none; overflow-y: auto; background: var(--card); border-left: 1px solid var(--line); padding: 4px 16px 16px; }
-#side { padding-top: 0; }
-#side h2 { font: 500 11px Roboto, system-ui, sans-serif; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted); margin: 22px 0 4px; }
+/* ---------------- the side panel: cards on the page background */
+
+#side { width: 360px; flex: none; overflow-y: auto; background: var(--page); border-left: 1px solid var(--line); padding: 10px 12px 14px; }
+#side > section, #hero { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 4px 14px 12px; margin: 0 0 10px; }
+#side h2 { font: 500 13px Roboto, system-ui, sans-serif; color: var(--soft); margin: 10px 0 4px; }
+#err { color: var(--bad); margin: 0 0 10px; }
+#err:empty { display: none; }
+
 .row { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
 .row:last-child { border-bottom: 0; }
 .row > span:first-child { color: var(--muted); white-space: nowrap; }
 .row > span:last-child { text-align: right; overflow-wrap: anywhere; color: var(--text); }
-.row > span.ok { color: var(--ok); } .row > span.warn { color: var(--warn); } .row > span.bad { color: var(--bad); } .row > span.muted { color: var(--muted); }
+.row > span.ok { color: var(--ok); }
+.row > span.warn { color: var(--warn); }
+.row > span.bad { color: var(--bad); }
+.row > span.muted { color: var(--muted); }
 .row small { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); }
-.mono { font-family: "Geist Mono", ui-monospace, monospace; font-size: 12px; }
 
-/* the status block: what's happening, at a glance */
-#hero { margin: 0 -16px; padding: 18px 16px 16px; border-bottom: 1px solid var(--line); }
+/* the status card: what's happening, at a glance. Its dot becomes a progress ring while something runs. */
+#hero { padding: 14px; }
 #heroTitle { display: flex; align-items: center; gap: 9px; font: 500 18px Roboto, system-ui, sans-serif; color: var(--strong); }
-#heroDot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
+#heroDot { display: inline-flex; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
 #hero[data-tone=ok] #heroDot { background: var(--ok); }
 #hero[data-tone=busy] #heroDot { background: var(--accent); }
 #hero[data-tone=rec] #heroDot { background: #e53935; animation: pulse 1.2s ease-in-out infinite; }
 #hero[data-tone=warn] #heroDot { background: var(--warn); }
 #hero[data-tone=bad] #heroDot { background: var(--bad); }
-@keyframes pulse { 50% { opacity: 0.35; } }
 #heroSub { margin: 5px 0 0 18px; color: var(--soft); line-height: 1.45; font-variant-numeric: tabular-nums; }
-#heroSub.warn { color: var(--warn); } #heroSub.bad { color: var(--bad); }
+#heroSub:empty { display: none; }
+#heroSub.warn { color: var(--warn); }
+#heroSub.bad { color: var(--bad); }
 #heroBar { margin: 12px 0 0 18px; height: 4px; border-radius: 2px; background: var(--raised2); overflow: hidden; }
-#heroBar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width 0.4s linear; }
+#heroBar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width 0.4s linear, background-color 0.3s ease; }
 #hero[data-tone=rec] #heroBar i { background: #e53935; }
-.help { color: var(--muted); font-size: 12px; padding: 3px 0 5px; line-height: 1.4; }
-.ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); } .muted { color: var(--muted); }
-pre { font: 12px/1.5 "Geist Mono", ui-monospace, monospace; background: var(--raised); padding: 10px; border-radius: 4px; white-space: pre-wrap; margin: 6px 0; }
-/* the flight summary: the key numbers as tiles, two to a row */
-.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px; }
+
+#heroDot.ring, .ring { width: 18px; height: 18px; background: none !important; border-radius: 0; animation: none; }
+.ring svg { width: 18px; height: 18px; transform: rotate(-90deg); }
+.ring circle { fill: none; stroke-width: 3; }
+.ring .track { stroke: var(--raised2); }
+.ring .done { stroke: var(--accent); stroke-linecap: round; transition: stroke-dashoffset 0.4s linear; }
+#hero[data-tone=rec] .ring .done { stroke: #e53935; }
+
+/* on a phone's Live tab, the status as a small pill over the 3D view while a job or a recording runs */
+#pill {
+  display: inline-flex; align-items: center; gap: 8px; margin-top: 8px; padding: 4px 10px 4px 6px; border-radius: 14px;
+  background: var(--ov-btn); border: 1px solid var(--ov-line); font-size: 12px; color: var(--ov-text);
+  font-variant-numeric: tabular-nums; animation: fade 0.2s ease;
+}
+#pill .ring, #pill .ring svg { width: 16px; height: 16px; }
+
+/* the flight summary: the key numbers as tiles, two to a row. dense: a wide tile leaves no hole beside the one before it. */
+.tiles { display: grid; grid-template-columns: 1fr 1fr; grid-auto-flow: row dense; gap: 8px; margin-top: 6px; }
 .tile { background: var(--raised); border-radius: 6px; padding: 9px 11px 10px; min-width: 0; }
 .tile.wide { grid-column: 1 / -1; }
 .tile .lab { font-size: 11px; color: var(--muted); }
@@ -118,107 +169,65 @@ pre { font: 12px/1.5 "Geist Mono", ui-monospace, monospace; background: var(--ra
 .tile.warn .big, .tile.warn .det { color: var(--warn); }
 .sumhead { font-size: 13px; color: var(--text); margin-top: 2px; }
 .sumfoot { font-size: 11px; color: var(--muted); margin-top: 8px; overflow-wrap: anywhere; }
-#log { font-size: 12px; line-height: 1.45; color: var(--soft); }
-#log div { display: flex; gap: 10px; padding: 3px 0; }
-#log time { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
-#log div.ok { color: var(--soft); } #log div.warn { color: var(--warn); } #log div.bad { color: var(--bad); }
-#log div:nth-child(n+7) { display: none; } #log.all div { display: flex; }
-button.more { padding: 4px 0; margin-top: 2px; font-size: 12px; color: var(--accent-text); }
-button.more:hover:not(:disabled) { background: none; border-color: transparent; color: var(--accent-text); text-decoration: underline; }
-#err { color: var(--bad); margin-top: 10px; }
+
+/* how much of the flash is used */
 .fill { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .fill > div { flex: 1; height: 4px; border-radius: 2px; background: var(--raised2); overflow: hidden; }
 .fill i { display: block; height: 100%; background: var(--accent); }
 
-/* control bar */
-#controls { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 8px calc(14px + env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left)); background: var(--card); border-top: 1px solid var(--line); flex: none; }
+/* Activity: the newest six lines, the rest behind "Show all" */
+#log { font-size: 12px; line-height: 1.45; color: var(--soft); }
+#log div { display: flex; gap: 10px; padding: 3px 0; }
+#log div:nth-child(n+7) { display: none; }
+#log.all div { display: flex; }
+#log time { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+#log div.ok { color: var(--soft); }
+#log div.warn { color: var(--warn); }
+#log div.bad { color: var(--bad); }
+button.more { padding: 4px 0; margin-top: 2px; font-size: 12px; color: var(--accent-text); }
+button.more:hover:not(:disabled) { background: none; border-color: transparent; color: var(--accent-text); text-decoration: underline; }
+
+/* ---------------- the control bar */
+
+#controls {
+  display: flex; align-items: center; gap: 10px; min-width: 0; flex: none; background: var(--card); border-top: 1px solid var(--line);
+  padding: 8px calc(14px + env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left));
+}
 #controls .group { display: flex; gap: 6px; align-items: center; }
 #controls .sep { width: 1px; height: 22px; background: var(--line); flex: none; }
-/* the rest of the actions: part of the bar on a computer (theme and Disconnect pushed right) */
+/* The other actions: part of the bar on a computer, with the theme button pushed to the right. A sheet on a phone. */
 #more { display: contents; }
 #theme { margin-left: auto; }
 #theme span { display: none; }
 #moreBtn { display: none; }
-.ico { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 28px; padding: 0; }
-.ico svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
-/* panels open above the bar, like Burnout's */
-.panel { position: fixed; right: 14px; bottom: 62px; z-index: 10; width: 340px; background: var(--card); color: var(--text);
-  border: 1px solid var(--line); border-radius: 8px; padding: 14px 18px; box-shadow: var(--shadow); }
+/* the Erase and Rename panels open above the bar, like Burnout's */
+.panel {
+  position: fixed; right: 14px; bottom: 62px; z-index: 10; width: 340px; background: var(--card); color: var(--text);
+  border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; box-shadow: var(--shadow);
+}
 .panel h3 { font: 500 15px Roboto, system-ui, sans-serif; margin: 0 0 8px; }
 .panel p { margin: 6px 0; line-height: 1.45; }
 .panel .prow { display: flex; gap: 8px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
 .panel input[type=text] { flex: 1; min-width: 0; }
+.panel button { border-radius: 8px; }
 
-/* phone: the 3D view on top, the readouts in it, then the status; the bar sticks to the bottom and scrolls sideways */
-/* phone: an app, not a page. The window never scrolls: the 3D view on top, the panel under it scrolls on its own,
-   the button bar stays at the bottom. Safe-area insets keep clear of the status bar and the gesture bar. */
-@media (max-width: 820px) {
-  html, body { overflow: hidden; overscroll-behavior: none; }
-  #main { flex-direction: column; min-height: 0; }
-  #stage { flex: none; height: 52%; min-height: 260px; }
-  #side { flex: 1; min-height: 0; width: auto; border-left: 0; border-top: 1px solid var(--line); overflow-y: auto; overscroll-behavior: contain; }
-  #strip { flex-wrap: wrap; row-gap: 6px; padding: 26px 4px 8px; }
-  .cell { flex: 1 1 30%; padding: 0 8px; }
-  .cell:nth-child(4) { border-left: 0; }
-  .cell .lab { font-size: 10px; }
-  .cell .val { font-size: 16px; }
-  .cell .bar { margin-top: 4px; }
-  #name { font-size: 18px; }
-  #att .big { font-size: 18px; }
-  #ovTop { flex-direction: column; gap: 4px; padding-bottom: 24px; }
-  #att { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; text-align: left; width: 100%; }
-  #viewBar { margin: 0 0 0 auto; }
-  #uid { word-break: break-all; }
-  /* the bar: the main action and More; the rest in a sheet that opens above the bar */
-  #controls .sep { display: none; }
-  #controls .group { flex: 1; }
-  #controls .group button { flex: 1; padding: 10px; font-size: 15px; }
-  #moreBtn { display: block; padding: 10px 18px; font-size: 15px; }
-  #more { display: none; }
-  #controls.open #more { display: flex; flex-direction: column; gap: 2px; position: fixed; z-index: 20;
-    left: calc(10px + env(safe-area-inset-left)); right: calc(10px + env(safe-area-inset-right)); bottom: calc(66px + env(safe-area-inset-bottom));
-    padding: 6px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); }
-  #more button { width: 100%; height: auto; justify-content: flex-start; text-align: left; padding: 13px 14px; font-size: 15px;
-    margin: 0; background: transparent; border-color: transparent; color: var(--text); }
-  #more button.danger { color: var(--bad); }
-  #more button:disabled { opacity: 0.35; }
-  #theme { gap: 10px; } #theme span { display: inline; }
-  #controls.open #moreBtn { border-color: var(--accent); color: var(--strong); }
-  .panel { left: 10px; right: 10px; width: auto; bottom: calc(60px + env(safe-area-inset-bottom)); }
-}
+/* ---------------- how it feels: touch and motion */
 
-
-/* ---- app feel: touch, motion, and (phone) tabs ---- */
-
-/* touch: no grey flash on tap, no accidental text selection in the controls (the log and summaries stay
-   selectable), no double-tap zoom, and a visible press */
+/* On touch: no grey flash on a tap, no text selected by accident in the controls (Activity and the summary
+   stay selectable), no double-tap zoom, and a visible press. */
 html { -webkit-tap-highlight-color: transparent; }
 #app, .panel { -webkit-user-select: none; user-select: none; }
-#log, pre, input { -webkit-user-select: text; user-select: text; }
+#log, input { -webkit-user-select: text; user-select: text; }
 button { touch-action: manipulation; transition: transform 0.08s ease, background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease; }
 button:active:not(:disabled) { transform: scale(0.96); }
-input[type=text] { font-size: 16px; }          /* 16 px: phones don't zoom into the field */
 
-/* motion: sheets and panels rise into place; the status block fades between states */
+/* Panels and the More sheet rise into place. The status card fades between states. */
 @keyframes rise { from { transform: translateY(14px); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes pulse { 50% { opacity: 0.35; } }
 .panel:not([hidden]), #controls.open #more { animation: rise 0.18s cubic-bezier(0.2, 0.8, 0.2, 1); }
 #hero.changed #heroTitle, #hero.changed #heroSub { animation: fade 0.25s ease; }
-#heroBar i { transition: width 0.4s linear, background-color 0.3s ease; }
-
-/* the status dot becomes a progress ring while something runs */
-#heroDot { display: inline-flex; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
-#heroDot.ring, .ring { width: 18px; height: 18px; background: none !important; border-radius: 0; animation: none; }
-.ring svg { width: 18px; height: 18px; transform: rotate(-90deg); }
-.ring circle { fill: none; stroke-width: 3; }
-.ring .track { stroke: var(--raised2); }
-.ring .done { stroke: var(--accent); stroke-linecap: round; transition: stroke-dashoffset 0.4s linear; }
-#hero[data-tone=rec] .ring .done { stroke: #e53935; }
-#pill { display: inline-flex; align-items: center; gap: 8px; margin-top: 8px; padding: 4px 10px 4px 6px; border-radius: 14px;
-  background: var(--ov-btn); border: 1px solid var(--ov-line); font-size: 12px; color: var(--ov-text); font-variant-numeric: tabular-nums; animation: fade 0.2s ease; }
-#pill .ring, #pill .ring svg { width: 16px; height: 16px; }
-.empty { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
@@ -226,57 +235,10 @@ input[type=text] { font-size: 16px; }          /* 16 px: phones don't zoom into 
 
 #tabs { display: none; }
 
-@media (max-width: 820px) {
-  /* tabs: Live is the 3D view on its own; the others are the side panel's sections, one group at a time */
-  #tabs { display: flex; flex: none; background: var(--card); border-top: 1px solid var(--line);
-    padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
-  #tabs button { position: relative; flex: 1; display: flex; flex-direction: column; align-items: center; gap: 3px;
-    padding: 8px 0 7px; min-height: 54px; border: 0; border-radius: 0; background: none; color: var(--muted); font-size: 11px; }
-  #tabs button svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-  #tabs button.on { color: var(--accent-text); }
-  #tabs button:hover:not(:disabled) { border: 0; color: var(--strong); }
-  #tabs button.on:hover { color: var(--accent-text); }
-  #tabs .badge { position: absolute; top: 7px; left: calc(50% + 8px); width: 8px; height: 8px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 0 2px var(--card); }
-  #controls { padding-bottom: 8px; }           /* the tab bar under it takes the gesture-bar inset */
-
-  #app[data-tab=live] #side { display: none; }
-  #app:not([data-tab=live]) #stage { display: none; }
-  #app:not([data-tab=live]) #main > * { animation: fade 0.18s ease; }
-  #stage { flex: 1; height: auto; min-height: 0; }
-  #side { border-top: 0; padding-top: env(safe-area-inset-top); }
-  #side > * { display: none; }
-  #app[data-tab=board] #side > .t-board, #app[data-tab=log] #side > .t-log { display: block; }
-  #side .empty { padding: 40px 8px; text-align: center; color: var(--muted); line-height: 1.5; }
-  #app[data-tab=log] #logBox h2 { margin-top: 18px; }
-  #log div:nth-child(n+7) { display: flex; }   /* the Log tab has room for all of it */
-  #logMore { display: none !important; }
-
-  /* 44 px touch targets */
-  #controls .group button, #moreBtn { min-height: 44px; }
-  #more button { min-height: 48px; }
-  .panel button { min-height: 44px; padding-left: 16px; padding-right: 16px; }
-  #viewBar button { min-height: 36px; }
-}
-
-/* ---- one look on both: icons on the actions, cards on the page background (as the phone app) ---- */
-button:has(> svg.i) { display: inline-flex; align-items: center; gap: 7px; }
-svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.tiles { grid-auto-flow: row dense; }          /* a wide tile doesn't leave a hole beside the one before it */
-.seg { border-radius: 8px; }
-.panel { border-radius: 12px; }
-.panel button { border-radius: 8px; }
-input[type=text] { border-radius: 8px; }
-
-#side { background: var(--page); padding: 10px 12px 14px; }
-#side > section, #hero { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 4px 14px 12px; margin: 0 0 10px; }
-#hero { padding: 14px 14px 14px; }
-#side h2 { margin: 10px 0 4px; }
-#side > section .row:last-child { border-bottom: 0; }
-#err:empty { display: none; }
-#err { margin: 0 0 10px; }
+/* ---------------- a computer */
 
 @media (min-width: 821px) {
-  /* the toolbar: soft buttons with icons, like the phone's sheet; the main action stands out */
+  /* the bar: soft buttons with icons, with the main action standing out */
   #controls { padding-top: 10px; padding-bottom: calc(10px + env(safe-area-inset-bottom)); gap: 8px; }
   #controls button { height: 36px; border-radius: 9px; padding: 0 14px; }
   #more > button:not(.primary):not(.ico) { background: transparent; border-color: transparent; color: var(--soft); }
@@ -285,15 +247,76 @@ input[type=text] { border-radius: 8px; }
   #controls #more > button.danger:hover:not(:disabled) { color: var(--bad); background: var(--raised); }
   #controls .ico { width: 36px; padding: 0; }
   #controls .sep { height: 24px; margin: 0 4px; }
-  #side { width: 360px; border-left: 1px solid var(--line); }
-  #pill { display: none !important; }          /* the status card says it already */
-  /* readouts as soft tiles over the scene */
+  #pill { display: none !important; }    /* the status card already says it */
+  /* the readouts as soft tiles over the scene */
   #strip { gap: 8px; padding: 40px 12px 12px; }
-  .cell { border-left: 0; background: var(--ov-btn); border: 1px solid var(--ov-rule); border-radius: 10px; padding: 8px 12px 10px; }
+  .cell { background: var(--ov-btn); border: 1px solid var(--ov-rule); border-radius: 10px; padding: 8px 12px 10px; }
   .cell .val { font-size: clamp(16px, 1.55vw, 22px); }
   .panel { bottom: 70px; }
 }
+
+/* ---------------- a phone
+   An app, not a page. The window never scrolls. Two tabs: Live is the 3D view, and Board is the side panel,
+   which scrolls on its own, with Activity at the bottom. The control bar sits above the tabs, and the other
+   actions open in a sheet above the bar. Safe-area insets keep clear of the status bar and the gesture bar. */
+
 @media (max-width: 820px) {
-  #side { padding-top: calc(10px + env(safe-area-inset-top)); }
-  #hero { margin-bottom: 10px; }
+  html, body { overflow: hidden; overscroll-behavior: none; }
+  #main { flex-direction: column; min-height: 0; }
+  #app[data-tab=live] #side { display: none; }
+  #app:not([data-tab=live]) #stage { display: none; }
+  #app:not([data-tab=live]) #main > * { animation: fade 0.18s ease; }
+  #stage { flex: 1; min-height: 0; }
+  #side { flex: 1; min-height: 0; width: auto; border-left: 0; overscroll-behavior: contain; padding-top: calc(10px + env(safe-area-inset-top)); }
+
+  #ovTop { flex-direction: column; gap: 4px; padding-bottom: 24px; }
+  #name { font-size: 18px; }
+  #uid { word-break: break-all; }
+  #att { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; text-align: left; width: 100%; }
+  #att .big { font-size: 18px; }
+  #viewBar { margin: 0 0 0 auto; }
+  #viewBar button { min-height: 36px; }
+  #strip { flex-wrap: wrap; row-gap: 6px; padding: 26px 4px 8px; }
+  .cell { flex: 1 1 30%; padding: 0 8px; }
+  .cell:nth-child(4) { border-left: 0; }
+  .cell .lab { font-size: 10px; }
+  .cell .val { font-size: 16px; }
+  .cell .bar { margin-top: 4px; }
+
+  /* The bar: Connect or Disconnect, Export, and More. The tab bar under it takes the gesture-bar inset. */
+  #controls { position: relative; padding-bottom: 8px; }
+  #controls .sep { display: none; }
+  #controls .group { flex: 1; }
+  #controls .group button { flex: 1; justify-content: center; padding: 10px; font-size: 15px; min-height: 44px; }
+  #moreBtn { display: block; padding: 10px 18px; font-size: 15px; min-height: 44px; }
+  #controls.open #moreBtn { border-color: var(--accent); color: var(--strong); }
+  /* The More sheet opens above the bar, so the More button stays in view to close it again. */
+  #more { display: none; }
+  #controls.open #more {
+    display: flex; flex-direction: column; gap: 2px; position: absolute; z-index: 20;
+    left: calc(10px + env(safe-area-inset-left)); right: calc(10px + env(safe-area-inset-right)); bottom: calc(100% + 8px);
+    padding: 6px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow);
+  }
+  #more button {
+    width: 100%; height: auto; min-height: 48px; justify-content: flex-start; text-align: left; padding: 13px 14px; font-size: 15px;
+    margin: 0; background: transparent; border-color: transparent; color: var(--text);
+  }
+  #more button.danger { color: var(--bad); }
+  #more button:disabled { opacity: 0.35; }
+  #theme { gap: 10px; }
+  #theme span { display: inline; }
+
+  .panel { left: 10px; right: 10px; width: auto; bottom: calc(60px + env(safe-area-inset-bottom)); }
+  .panel button { min-height: 44px; padding-left: 16px; padding-right: 16px; }
+
+  #tabs { display: flex; flex: none; background: var(--card); border-top: 1px solid var(--line); padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  #tabs button {
+    position: relative; flex: 1; display: flex; flex-direction: column; align-items: center; gap: 3px;
+    padding: 8px 0 7px; min-height: 54px; border: 0; border-radius: 0; background: none; color: var(--muted); font-size: 11px;
+  }
+  #tabs button svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  #tabs button.on { color: var(--accent-text); }
+  #tabs button:hover:not(:disabled) { border: 0; color: var(--strong); }
+  #tabs button.on:hover { color: var(--accent-text); }
+  #tabs .badge { position: absolute; top: 7px; left: calc(50% + 8px); width: 8px; height: 8px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 0 2px var(--card); }
 }

@@ -5,14 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#212529">
-<title>Mission Control</title>
+<title>TinyFC Mission Control</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
 <link rel="stylesheet" href="vendor/fonts.css">
 <link rel="stylesheet" href="style.css">
 <!--
-  Mission Control: status, live readings and attitude, export, erase, bench recordings, axis setup and the
+  TinyFC Mission Control: status, live readings and attitude, export, erase, bench recordings, axis setup and the
   board's name, for a TinyFC Rev 1 flight logger through an ST-Link, using WebUSB (Chrome on Android or a desktop).
   Layout and colours follow Burnout. three.js (MIT), Geist Mono and Roboto (OFL) are in vendor/, so it works offline.
 -->
@@ -26,8 +26,8 @@
 
       <div class="ov" id="ovTop">
         <div id="who">
-          <div id="name">Mission Control</div>
-          <div id="sub"><span id="state" hidden></span><span id="uid">Connect an ST-Link with a TinyFC on it</span></div>
+          <div id="name">TinyFC Mission Control</div>
+          <div id="sub"><span id="state" hidden></span><span id="uid"></span></div>
           <div id="pill" hidden><span class="ring"></span><span id="pillText"></span></div>
         </div>
         <div id="att">
@@ -51,23 +51,23 @@
     </section>
 
     <aside id="side">
-      <div id="hero" class="t-board" role="status" aria-live="polite">
+      <div id="hero" role="status" aria-live="polite">
         <div id="heroTitle"><span id="heroDot"></span><span id="heroText">Not connected</span></div>
-        <div id="heroSub">Plug the ST-Link into this computer or phone (USB OTG), wire it to the board's SWD pads, and press Connect.</div>
+        <div id="heroSub"></div>
         <div id="heroBar" hidden><i></i></div>
       </div>
-      <div id="err" class="t-board" role="alert"></div>
-      <section id="flashBox" class="t-board" hidden><h2>Recording</h2><div id="flash"></div></section>
-      <section id="sumBox" class="t-board" hidden><h2>Summary</h2><div id="summaries"></div></section>
-      <section id="boardBox" class="t-board" hidden><h2>Board</h2><div id="status"></div></section>
-      <section id="logBox" class="t-log" hidden><h2>Activity</h2><div id="log" role="log" aria-live="polite"></div><button class="quiet more" id="logMore" hidden></button></section>
-      <div class="empty t-log" id="logEmpty">Nothing yet.</div>
+      <div id="err" role="alert"></div>
+      <section id="flashBox" hidden><h2>Recording</h2><div id="flash"></div></section>
+      <section id="sumBox" hidden><h2>Summary</h2><div id="summaries"></div></section>
+      <section id="boardBox" hidden><h2>Board</h2><div id="status"></div></section>
+      <section id="logBox" hidden><h2>Activity</h2><div id="log" role="log" aria-live="polite"></div><button class="quiet more" id="logMore" hidden></button></section>
     </aside>
   </div>
 
   <div id="controls">
     <div class="group">
       <button id="connect" class="primary"><svg class='i' viewBox='0 0 24 24' aria-hidden='true'><path d='M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0zM12 17v5'/></svg>Connect</button>
+      <button id="disconnect" hidden><svg class='i' viewBox='0 0 24 24' aria-hidden='true'><path d='M18 6 6 18M6 6l12 12'/></svg><span>Disconnect</span></button>
       <button id="export" class="primary" hidden><svg class='i' viewBox='0 0 24 24' aria-hidden='true'><path d='M12 3v12M7 10l5 5 5-5M4 19h16'/></svg>Export</button>
     </div>
     <div class="sep"></div>
@@ -82,7 +82,6 @@
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg>
         <span>Light / dark</span>
       </button>
-      <button class="quiet" id="disconnect" hidden><svg class='i' viewBox='0 0 24 24' aria-hidden='true'><path d='M18 6 6 18M6 6l12 12'/></svg><span>Disconnect</span></button>
     </div>
     <button id="moreBtn" aria-expanded="false" aria-controls="more">More</button>
   </div>
@@ -90,8 +89,7 @@
   <!-- phone only: one screen per tab -->
   <nav id="tabs" aria-label="Sections">
     <button data-tab="live" class="on"><svg viewBox="0 0 24 24"><path d="M12 2.5c2.6 2.2 3.8 5.3 3.8 9.2v5.8H8.2v-5.8c0-3.9 1.2-7 3.8-9.2z"/><path d="M8.2 13.5 5 16.8v3.2l3.2-2.5M15.8 13.5l3.2 3.3v3.2l-3.2-2.5M10.5 17.5v3h3v-3"/></svg><span>Live</span></button>
-    <button data-tab="board"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/><path d="M9 3v3M12 3v3M15 3v3M9 18v3M12 18v3M15 18v3M3 9h3M3 12h3M3 15h3M18 9h3M18 12h3M18 15h3"/></svg><span>Board</span><i class="badge" id="badgeRec" hidden></i></button>
-    <button data-tab="log"><svg viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg><span>Log</span><i class="badge" id="badgeLog" hidden></i></button>
+    <button data-tab="board"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/><path d="M9 3v3M12 3v3M15 3v3M9 18v3M12 18v3M15 18v3M3 9h3M3 12h3M3 15h3M18 9h3M18 12h3M18 15h3"/></svg><span>Board</span><i class="badge" id="badgeRec" hidden></i><i class="badge" id="badgeLog" hidden></i></button>
   </nav>
 </div>
 

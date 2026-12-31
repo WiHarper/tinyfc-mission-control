@@ -6,7 +6,7 @@
 // app.js with an old decode.js.
 // "no-cache" skips the browser's HTTP cache, so the files come from the latest deploy. _headers sets
 // Cloudflare's caching.
-const CACHE = "tinyfc-v18";
+const CACHE = "tinyfc-v19";
 const FILES = [
     "./", "index.html", "theme.js", "style.css", "app.js", "stlink.js", "decode.js", "zip.js",
     "attitude.js", "view3d.js", "vendor/three.js", "vendor/fonts.css", "manifest.webmanifest",

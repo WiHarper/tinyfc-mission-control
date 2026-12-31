@@ -1,4 +1,4 @@
-// app.js: Mission Control's page. It shows the board's status, the live readings and the 3D view.
+// app.js: TinyFC Mission Control's page. It shows the board's status, the live readings and the 3D view.
 // It exports a recording, erases the flash, starts bench recordings, sets up the axes and names the
 // board.
 // It talks to a TinyFC logger (firmware v3 to v7) through an ST-Link (stlink.js), over the SWD mailbox
@@ -62,7 +62,8 @@ const FINISHING = 3;
 const DONE = 4;       // holds a recording
 const BENCH = 5;
 const FAULT = 6;
-const STATE_NAMES = ["BOOT", "ARMED", "RECORDING", "FINISHING", "DONE", "BENCH", "FAULT"];
+const STATE_NAMES = ["BOOT", "ARMED", "RECORDING", "FINISHING", "DONE", "BENCH", "FAULT"];   // as in logger.h
+const STATE_LABELS = ["Boot", "Armed", "Recording", "Finishing", "Done", "Bench", "Fault"];    // as shown
 const LIVE_STATES = [ARMED, RECORDING, FINISHING, DONE, BENCH];
 const MAILBOX_STATES = [ARMED, DONE, BENCH, FAULT];
 
@@ -1188,7 +1189,8 @@ async function runJob(name, job, link) {
         // run with none, and guess the flash layout and the mounting.
         app.status = await readStatus();
         if (!MAILBOX_STATES.includes(app.status.state)) {
-            throw new Error("the board is " + (STATE_NAMES[app.status.state] || app.status.state) + " now");
+            const label = STATE_LABELS[app.status.state] || String(app.status.state);
+            throw new Error("the board is " + label.toLowerCase() + " now");
         }
         await job();
         buzz(20);
@@ -1311,7 +1313,7 @@ async function useDevice(device) {
         app.opening = false;
         let hint = "";
         if (e.name === "SecurityError" || e.name === "NetworkError") {
-            hint = " (is Mission Control or CubeProgrammer using it?)";
+            hint = " (is TinyFC Mission Control or CubeProgrammer using it?)";
         }
         report("could not open the ST-Link: " + e.message + hint, "bad");
         return;
@@ -1494,10 +1496,8 @@ function report(message, tone) {
     const log = byId("log");
     log.prepend(line);
     byId("logBox").hidden = false;
-    if (byId("logEmpty")) {
-        byId("logEmpty").hidden = true;
-    }
-    if ((tone === "warn" || tone === "bad") && byId("app").dataset.tab !== "log") {
+    // On a phone, Activity is at the bottom of the Board tab. A warning marks that tab until it is opened.
+    if ((tone === "warn" || tone === "bad") && byId("app").dataset.tab !== "board") {
         byId("badgeLog").hidden = false;
     }
     if (tone === "bad") {
@@ -1751,11 +1751,10 @@ function withMinusSign(text) {
 function hero(status) {
     if (!navigator.usb) {
         return { tone: "bad", title: "This browser can't use USB",
-            sub: "Mission Control needs WebUSB: Chrome or Edge on a computer, or Chrome on Android." };
+            sub: "TinyFC Mission Control needs WebUSB: Chrome or Edge on a computer, or Chrome on Android." };
     }
     if (!app.link) {
-        return { tone: "idle", title: "Not connected",
-            sub: "Plug the ST-Link into this computer or phone (USB OTG), wire it to the board's SWD pads, and press Connect." };
+        return { tone: "idle", title: "Not connected", sub: "" };
     }
     if (app.busy) {
         const progress = app.progress.replace(/^slot 1: /, "");
@@ -2081,22 +2080,21 @@ function render() {
 
     // The overlay: the name, the state and the ID
     if (!linked) {
-        byId("name").textContent = "Mission Control";
+        byId("name").textContent = "TinyFC Mission Control";
     } else if (!app.uid) {
         byId("name").textContent = "No board found";
     } else {
         byId("name").textContent = boardName() || "Unnamed board";
     }
+    // The line under the name stays empty until a board answers.
     if (app.uid) {
         byId("uid").textContent = "ID " + app.uid;
-    } else if (linked) {
-        byId("uid").textContent = app.link.version + ": no answer from a board yet";
     } else {
-        byId("uid").textContent = "Connect an ST-Link with a TinyFC on it";
+        byId("uid").textContent = "";
     }
     byId("state").hidden = !status;
     if (status) {
-        byId("state").textContent = STATE_NAMES[status.state] || status.state;
+        byId("state").textContent = STATE_LABELS[status.state] || status.state;
         byId("state").className = STATE_CLASS[status.state] || "";
     }
     setText(byId("err"), app.error || "");
@@ -2142,7 +2140,6 @@ function render() {
         byId("status").innerHTML = "";
     }
     byId("boardBox").hidden = !status;
-    byId("logEmpty").hidden = !byId("logBox").hidden;
     let recordingHtml = "";
     if (status && app.flash && ![RECORDING, FINISHING].includes(status.state)) {
         recordingHtml = recordingSection(status);
@@ -2162,9 +2159,10 @@ function render() {
         && !app.confirm && !app.renaming);
     const bench = ready && status.state === BENCH;
     const hasBlankSlot = !!(app.flash && app.flash.slots.length && app.flash.slots.some(used => !used));
+    // Connect and Disconnect share one place in the bar. Export is beside them.
     byId("connect").hidden = linked;
-    byId("export").hidden = !linked;
     byId("disconnect").hidden = !linked;
+    byId("export").hidden = !linked;
     byId("export").disabled = !ready;
     byId("erase").disabled = !bench;
     // With fault 3 the board refuses.
@@ -2446,7 +2444,7 @@ function setTab(tab) {
     for (const button of document.querySelectorAll("#tabs button")) {
         button.classList.toggle("on", button.dataset.tab === tab);
     }
-    if (tab === "log") {
+    if (tab === "board") {
         byId("badgeLog").hidden = true;
     }
     byId("side").scrollTop = 0;

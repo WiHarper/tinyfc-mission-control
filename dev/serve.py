@@ -1,4 +1,4 @@
-"""Serve Mission Control with a simulated board, for testing without hardware.
+"""Serve TinyFC Mission Control with a simulated board, for testing without hardware.
 
     py dev/serve.py            then open http://127.0.0.1:8765/
 
@@ -59,5 +59,5 @@ def site_headers():
 SITE_HEADERS = site_headers()
 
 
-print("Mission Control with a simulated board: http://127.0.0.1:%d/  (in the console: useDevice({productId: 0x374b}))" % PORT)
+print("TinyFC Mission Control with a simulated board: http://127.0.0.1:%d/  (in the console: useDevice({productId: 0x374b}))" % PORT)
 http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
