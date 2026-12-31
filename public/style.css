@@ -246,6 +246,8 @@ button:active:not(:disabled) { transform: scale(0.96); }
   #controls #more > button.danger { color: var(--bad); }
   #controls #more > button.danger:hover:not(:disabled) { color: var(--bad); background: var(--raised); }
   #controls .ico { width: 36px; padding: 0; }
+  /* Connect and Disconnect share a place, so give them one width: then nothing after them moves. */
+  #connect, #disconnect { min-width: 128px; justify-content: center; }
   #controls .sep { height: 24px; margin: 0 4px; }
   #pill { display: none !important; }    /* the status card already says it */
   /* the readouts as soft tiles over the scene */
